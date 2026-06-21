@@ -1,0 +1,2692 @@
+# ============================================================
+# MafiaTown — OpenSpec Configuration
+# ============================================================
+# Single source of truth for all project-specific context.
+# Read this file before any operation.
+# workflow.md, ruleset.md, and prompt.md are project-agnostic.
+# ============================================================
+
+project:
+  name: MafiaTown
+  key: MF
+  github: "https://github.com/BEN-ESSAHRAOUI-Yassine/mafiatown"
+  description: >
+    A real-life social deduction companion app inspired by Les Loups-Garous de Thiercelieux.
+    Players are physically together in the same room. The app manages hidden information,
+    roles, narration, game state, voting, night actions, and defense windows while keeping
+    human conversation at the center. This is NOT an online multiplayer game, not a Town
+    of Salem clone, not a screen-heavy experience — players should look at each other,
+    not their phones.
+
+  what_this_is_not:
+    - Online multiplayer game
+    - Automated AI narration system
+    - Social network or profile system
+    - Ranked or competitive system
+    - Anything with progression, cosmetics, or monetization
+    - Anything using Ngrok or any tunnel service
+
+# ============================================================
+# STACK
+# ============================================================
+stack:
+  backend: "laravel/framework ^13.7"
+  php: "^8.3"
+  templating: "blade"
+  reactive_ui: "livewire ^4.1"
+  css: "tailwindcss ^4.0.7"
+  css_note: "CSS-first config only. NO tailwind.config.js ever. All theme via @theme in app.css."
+  realtime: "laravel-reverb ^1.10"
+  build_tool: "vite ^8.0.0 with @tailwindcss/vite"
+  hosting: "railway"
+  database_production: "postgresql"
+  database_local: "sqlite"
+  js_ws_client: "laravel-echo ^2.3.4 + pusher-js ^8.5.0"
+  qr_code: "chillerlan/php-qrcode ^6.0"
+  frontend_js: "alpinejs (bundled with livewire)"
+  module_type: "esm (type: module in package.json)"
+  testing: "pestphp/pest ^4"
+  formatter: "laravel/pint ^1"
+  boost: "laravel/boost ^2"
+
+  commands:
+    test: "php artisan test --compact"
+    format: "vendor/bin/pint --dirty --format agent"
+    make: "php artisan make:"
+    health_check: "php artisan route:list"
+    migrate: "php artisan migrate"
+    seed: "php artisan db:seed"
+    serve_local: "php artisan serve --host=0.0.0.0 --port=8000"
+    reverb_local: "php artisan reverb:start"
+    queue_local: "php artisan queue:work"
+    frontend_local: "npm run dev"
+    frontend_build: "npm run build"
+
+  patterns:
+    auth_scope: "session_token cookie → Player::where('session_token', $token)->first()"
+    auth_policy: "Every request verified against session_token ownership — never skip"
+    test_fake: "Mock external calls in tests — no real WebSocket or DB side effects"
+
+  do_not_introduce:
+    - redis
+    - vue
+    - react
+    - pusher_service
+    - third_party_auth
+    - flux_ui_components
+    - ngrok
+    - any_tunnel_service
+    - serverless_functions
+    - sqlite_in_production
+    - tailwind_config_js
+
+# ============================================================
+# NAMING CONVENTIONS
+# ============================================================
+naming:
+  models:
+    - Room
+    - Player
+    - Role
+    - GameState
+    - NightAction
+    - Vote
+    - CoupleBond
+  tables:
+    - rooms
+    - players
+    - roles
+    - game_states
+    - night_actions
+    - votes
+    - couple_bonds
+  branches: "see ruleset.md — featureAI/ fixBugAI/ docsAI/ prefixes"
+  commits: "see ruleset.md — feat|fix|docs(scope): description [AI-assisted]"
+  services:
+    - LobbyService
+    - ActionService
+    - VotingService
+    - RoleAssignmentService
+  engine:
+    - GameEngine
+    - PhaseManager       # ONLY class allowed to change phase
+    - ActionResolver
+    - WinConditionChecker
+  livewire:
+    - CreateRoom
+    - JoinRoom
+    - NarratorLobby
+    - NarratorDashboard
+    - PlayerLobby
+    - PlayerGameView
+    - NightAction
+    - RoleCard
+    - VotingPanel
+    - PlayerList
+  events:           # all 21 must implement ShouldBroadcast
+    - AllPlayersReady
+    - DefenseWindowClosed
+    - DefenseWindowOpened
+    - FinalVoteOpened
+    - FoxResultReady
+    - GameFinished
+    - GameReset
+    - GameStarted
+    - LoverDied
+    - LoversRevealed
+    - NarratorMessageSent
+    - NightActionSubmitted
+    - NightResolved
+    - PhaseChanged
+    - PlayerEliminated
+    - PlayerJoined
+    - PlayerLeft
+    - PlayerSilenced
+    - RoleAssigned
+    - SeerResultReady
+    - SuspiciousAccessAttempt
+    - VillageIdiotRevealed
+    - VoteSubmitted
+  middleware:
+    - IdentifyPlayer    # all web routes — reads session_token cookie
+    - NgrokHeaders      # LOCAL ONLY — never production
+  lang_files:
+    - ui.php
+    - roles.php
+    - game.php
+    - narration.php
+    - lobby.php
+    - decoys.php
+
+# ============================================================
+# ROUTING
+# ============================================================
+routing:
+  middleware: [web]
+  note: "No auth middleware — identity resolved via IdentifyPlayer middleware (session_token)"
+  named_routes: true
+  routes:
+    - "GET  /                              → welcome view"
+    - "GET  /locale/{locale}              → redirect home (en/fr)"
+    - "GET  /create                       → CreateRoom livewire"
+    - "GET  /join/{code?}                 → JoinRoom livewire"
+    - "GET  /room/{room}/narrator         → NarratorLobby livewire"
+    - "GET  /room/{room}/player           → PlayerLobby livewire"
+    - "GET  /game/{room}/narrator         → NarratorDashboard livewire"
+    - "GET  /game/{room}/player           → PlayerGameView livewire"
+    - "POST /api/rooms                    → LobbyController@create"
+    - "POST /api/rooms/join               → LobbyController@join"
+    - "POST /api/vote                     → VoteController@submit"
+    - "POST /api/defense/open             → DefenseController@open"
+    - "POST /api/defense/close            → DefenseController@close"
+  route_key: "Room model uses code as route key (not id)"
+
+# ============================================================
+# DATABASE
+# ============================================================
+database:
+  production: postgresql
+  local: sqlite
+  migrations: 7
+  tables:
+    rooms:
+      - "id BIGINT PK"
+      - "code VARCHAR(6) UNIQUE"
+      - "host_player_id FK->players NULLABLE"
+      - "status VARCHAR DEFAULT 'waiting'"
+      - "narration_mode VARCHAR DEFAULT 'human'"
+      - "night_mode VARCHAR DEFAULT 'narrator_driven'"
+      - "settings JSON"
+      - "timestamps"
+    players:
+      - "id BIGINT PK"
+      - "room_id FK->rooms"
+      - "nickname VARCHAR"
+      - "session_token VARCHAR UNIQUE"
+      - "role_id FK->roles NULLABLE"
+      - "is_alive BOOL DEFAULT true"
+      - "is_host BOOL DEFAULT false"
+      - "is_narrator BOOL DEFAULT false"
+      - "voting_banned BOOL DEFAULT false"
+      - "is_silenced BOOL DEFAULT false"
+      - "is_slave BOOL DEFAULT false"
+      - "master_id FK->players NULLABLE"
+      - "seat_position INT NULLABLE"
+      - "timestamps"
+    roles:
+      - "id BIGINT PK"
+      - "key VARCHAR UNIQUE"
+      - "faction VARCHAR"
+      - "night_order INT NULLABLE"
+      - "abilities JSON NULLABLE"
+      - "win_condition VARCHAR"
+      - "timestamps"
+    game_states:
+      - "id BIGINT PK"
+      - "room_id FK->rooms UNIQUE"
+      - "phase VARCHAR DEFAULT 'waiting'"
+      - "round INT DEFAULT 1"
+      - "data JSON NULLABLE"
+      - "timestamps"
+    night_actions:
+      - "id BIGINT PK"
+      - "game_state_id FK->game_states"
+      - "player_id FK->players"
+      - "action_type VARCHAR"
+      - "target_id FK->players NULLABLE"
+      - "metadata JSON NULLABLE"
+      - "resolved_at TIMESTAMP NULLABLE"
+      - "timestamps"
+    votes:
+      - "id BIGINT PK"
+      - "game_state_id FK->game_states"
+      - "voter_id FK->players"
+      - "target_id FK->players"
+      - "round_type VARCHAR DEFAULT 'initial'"
+      - "timestamps"
+    couple_bonds:
+      - "id BIGINT PK"
+      - "game_state_id FK->game_states"
+      - "player_id FK->players"
+      - "partner_id FK->players"
+      - "timestamps"
+
+  casts:
+    Room:
+      settings: array
+    Player:
+      is_alive: boolean
+      is_host: boolean
+      is_narrator: boolean
+      voting_banned: boolean
+      is_silenced: boolean
+      is_slave: boolean
+    Role:
+      night_order: integer
+      abilities: array
+    GameState:
+      round: integer
+      data: array
+    NightAction:
+      metadata: array
+      resolved_at: datetime
+
+  game_state_data_keys:
+    seat_order: "[]"
+    enchanted_player_ids: "[]"
+    wolf_father_used: false
+    elder_first_attack_survived: false
+    elder_abilities_disabled: false
+    fox_ability_active: true
+    bear_tamer_alive: true
+    infected_werewolf_id: null
+    wolf_hound_choice: null
+    white_werewolf_solo_night: 0
+    stuttering_judge_used: false
+    second_vote_triggered: false
+    pied_piper_eliminated: false
+    vote_ban_next_round: "[]"
+    bodyguard_protected_ids: "[]"
+    bodyguard_last_protected_id: null
+    witch_save_used: false
+    witch_poison_used: false
+    devoted_servant_used: false
+    knight_killed_by_werewolf: false
+    players_ready: "[]"
+    action_history: "[]"
+    seer_results: "{}"
+    fox_results: "{}"
+    lover_info: "{}"
+    last_night_deaths: "[]"
+    winning_faction: null
+    scapegoat_eliminated_by_tie: false
+    angel_eliminated_by_vote: false
+    kira_remaining_guesses: 3
+    kira_correct_count: 0
+    kira_correct_targets: "[]"
+    master_slave_ids: "[]"
+    silenced_player_ids: "[]"
+    silencer_ability_count: 1
+    defense_window_open: false
+    defense_player_ids: "[]"
+    vote_phase: "initial"
+
+  eager_loading:
+    - "Room → players, gameState"
+    - "Player → role, coupleBond"
+    - "GameState → nightActions, votes, coupleBonds"
+    - "No N+1 — verify with Laravel Debugbar on every controller and livewire component"
+
+  scoping:
+    - "session_token cookie resolves Player — verify room_id match on every request"
+    - "Narrator routes: player must be is_narrator=true"
+    - "Player routes: player must belong to room and is_narrator=false"
+    - "Night actions: verify player alive, phase=night, role matches action type, no duplicate"
+    - "Vote actions: verify player alive, phase=voting, not banned, slave lock enforced"
+
+# ============================================================
+# AUTHENTICATION
+# ============================================================
+authentication:
+  type: session_token
+  storage: "players.session_token + httpOnly cookie named 'session_token'"
+  no_user_accounts: true
+  guard: "session-token — registered via auth()->viaRequest() in AppServiceProvider"
+  channel_auth:
+    "player.{playerId}": "user exists && user->id === (int)$playerId"
+    "narrator.{roomId}": "user exists && user->room_id === (int)$roomId && user->is_narrator"
+    "werewolves.{roomId}": "user exists && user->room_id === (int)$roomId && user->role && user->role->faction === 'werewolves'"
+    "room.{roomId}": "user exists && user->room_id === (int)$roomId"
+
+# ============================================================
+# WEBSOCKET CHANNELS
+# ============================================================
+channels:
+  all_private: true
+  auth_guard: session-token
+  list:
+    - "player.{playerId}    → sensitive data only (role, night results, lover identity, slave info, Kira results)"
+    - "narrator.{roomId}    → narrator-only data (action feed, Kira identity, suspicious access)"
+    - "werewolves.{roomId}  → wolf pack communication"
+    - "room.{roomId}        → public game events (phase changes, eliminations, votes)"
+
+# ============================================================
+# ROLES — 27 TOTAL
+# ============================================================
+roles:
+  total: 27
+  factions:
+    village: 18
+    werewolf: 6
+    neutral: 3
+
+  village:
+    villager:          { night_order: null, abilities: [none], win: "all werewolves eliminated" }
+    seer:              { night_order: 10, abilities: [inspect_binary_per_night_no_repeat], win: "all werewolves eliminated" }
+    witch:             { night_order: 11, abilities: [save_potion_1use, poison_potion_1use], win: "all werewolves eliminated" }
+    hunter:            { night_order: null, abilities: [last_shot_on_elimination], win: "all werewolves eliminated" }
+    bodyguard:         { night_order: 8, abilities: [protect_once_per_player_ever], win: "all werewolves eliminated" }
+    little_girl:       { night_order: 9, abilities: [spy_passive], win: "all werewolves eliminated" }
+    cupid:             { night_order: 0, abilities: [link_2_players_night1_only], win: "all werewolves eliminated" }
+    elder:             { night_order: null, abilities: [survive_first_wolf_attack, vote_out_disables_village_abilities], win: "all werewolves eliminated" }
+    scapegoat:         { night_order: null, abilities: [sacrifice_on_tie, last_decree_before_elimination], win: "all werewolves eliminated" }
+    village_idiot:     { night_order: null, abilities: [survive_vote_lose_voting_rights], win: "all werewolves eliminated" }
+    two_sisters:       { night_order: null, abilities: [know_each_other_at_start], win: "all werewolves eliminated", constraint: "exactly 0 or 2" }
+    three_brothers:    { night_order: null, abilities: [know_each_other_at_start], win: "all werewolves eliminated", constraint: "exactly 0 or 3" }
+    stuttering_judge:  { night_order: null, abilities: [trigger_second_vote_once_game], win: "all werewolves eliminated" }
+    knight_with_rusty_sword: { night_order: null, abilities: [infect_killer_on_wolf_death_next_night], win: "all werewolves eliminated" }
+    devoted_servant:   { night_order: null, abilities: [pre_submit_swap_before_elimination_invisible], win: "all werewolves eliminated" }
+    bear_tamer:        { night_order: 14, abilities: [growl_passive_seat_adjacency], win: "all werewolves eliminated" }
+    fox:               { night_order: 13, abilities: [sniff_3_adjacent_lose_ability_if_wrong], win: "all werewolves eliminated" }
+    the_master:        { night_order: "1 (night 1), 15 (night 2+)", abilities: [enslave_2_night1_plus1_each_night, controls_slave_vote_order], win: "all werewolves eliminated" }
+
+  werewolf:
+    werewolf:              { night_order: 5, abilities: [group_kill_collective_consensus], win: "parity with village" }
+    big_bad_wolf:          { night_order: 6, abilities: [extra_kill_independent_while_no_wolf_dead], win: "parity with village" }
+    accursed_wolf_father:  { night_order: 4, abilities: [convert_once_replaces_kill], win: "parity with village" }
+    white_werewolf:        { night_order: 7, abilities: [solo_kill_wolves_only_even_rounds], win: "last standing alone" }
+    wolf_hound:            { night_order: 3, abilities: [choose_faction_night1_irreversible], win: "depends on choice" }
+    silencer:              { night_order: 2, abilities: [silence_1or2_players_per_night], win: "parity with village" }
+
+  neutral:
+    angel:      { night_order: null, abilities: [win_if_voted_out_round1_only], win: "eliminated by vote round 1" }
+    pied_piper: { night_order: 12, abilities: [enchant_one_per_night], win: "all living players enchanted" }
+    kira:       { night_order: 16, abilities: [role_guess_3_correct_wins_restore_on_correct], win: "3 correct role guesses" }
+
+# ============================================================
+# NIGHT ORDER
+# ============================================================
+night_order:
+  night_1_only:
+    0: cupid
+    1: the_master        # picks 2 initial slaves
+    2: silencer
+    3: wolf_hound        # faction choice — irreversible
+
+  every_night:
+    4: accursed_wolf_father
+    5: werewolf
+    6: big_bad_wolf
+    7: white_werewolf    # even rounds only
+    8: bodyguard
+    9: little_girl       # passive
+    10: seer
+    11: witch
+    12: pied_piper
+    13: fox
+    14: bear_tamer       # passive — narrator reads result
+    15: the_master       # recruits +1 slave each night after night 1
+    16: kira             # always last — night 2 onwards only
+
+  auto_skip_rules:
+    - "Roles not in current game composition"
+    - "white_werewolf on odd rounds"
+    - "cupid after night 1"
+    - "wolf_hound after night 1"
+    - "the_master initial pick after night 1"
+    - "kira on night 1"
+    - "fox when fox_ability_active is false"
+    - "bodyguard when all alive players already protected"
+    - "big_bad_wolf when any wolf has died"
+
+  narrator_configurable: true
+  method: "drag-and-drop in NarratorLobby — default order above is starting point"
+
+# ============================================================
+# GAME ENGINE & SERVICES
+# ============================================================
+engine:
+  GameEngine:
+    - "startGame(Room) → GameState via RoleAssignmentService"
+    - "advancePhase(GameState, string) → PhaseManager"
+    - "resolveVote(GameState) → VotingService then win check then advance"
+    - "resolveNight(GameState) → ActionResolver then win check then advance"
+    - "eliminatePlayer(Player, GameState) → set dead, fire event, win check"
+    - "endGame(GameState, FactionInterface) → store winner, transition finished, fire GameFinished"
+
+  PhaseManager:
+    note: "ONLY class that writes $state->phase — NEVER write directly anywhere else"
+    transitions:
+      - "waiting → night"
+      - "night → day | finished"
+      - "day → defense | voting"
+      - "defense → voting"
+      - "voting → night | day | finished"
+    on_voting_exit: "delete votes for this round, increment round if going to night, fire PhaseChanged"
+
+  WinConditionChecker:
+    runs_after:
+      - "every PlayerEliminated event"
+      - "every vote resolution"
+      - "every enchant (Pied Piper)"
+      - "every Kira correct guess"
+    priority_order:
+      1: "Angel — round===1 && angel_eliminated_by_vote===true"
+      2: "White Werewolf — exactly 1 alive player = white_werewolf"
+      3: "Pied Piper — all alive in enchanted_player_ids"
+      4: "Kira — kira_correct_count===3"
+      5: "Werewolves — werewolf_count >= village_aligned_count"
+      6: "Village — no alive wolves"
+      7: "Lovers — exactly 2 alive CoupleBond pair, different factions"
+    note: "Death chains fully resolve before WinConditionChecker runs"
+
+  ActionResolver:
+    resolution_order:
+      1: "Knight Rusty Sword delayed death (infected_werewolf_id) — before all else"
+      2: "Process all actions by priority (see action_priority below)"
+      3: "Wolf-Father convert replaces kill entirely that night"
+      4: "Apply deaths — cancel if bodyguard protected, cancel if Wolf-Father converted, cancel if Witch saved, add poison"
+      5: "Death chain — Hunter shot → lover death → loop. Win check after every death."
+      6: "Kira wrong guess: -1 guess. 0 guesses: silent death, unknown cause announced."
+      7: "All actions marked resolved_at"
+      8: "NightResolved event fired"
+      9: "Silence cleared — is_silenced=false, silenced_player_ids=[]"
+    bodyguard_blocks:
+      - "werewolf faction kill ✓"
+      - "witch poison ✓"
+    bodyguard_does_not_block:
+      - "White Werewolf solo kill"
+      - "Big Bad Wolf extra kill"
+      - "Hunter shot"
+      - "Kira kill"
+    note: "All actions store results in game_states.data JSON — NEVER apply effects directly during resolution pass"
+
+  action_priority:
+    1: "CupidLinkAction — link_lovers — round 1 only"
+    2: "MasterEnslaveAction — enslave"
+    3: "SilencerSilenceAction — silence"
+    4: "BodyguardProtectAction — protect"
+    5: "WerewolfKillAction — kill"
+    6: "BigBadWolfKillAction — extra_kill"
+    7: "AccursedWolfFatherConvertAction — convert"
+    8: "WhiteWerewolfKillAction — solo_kill"
+    9: "WitchSaveAction — save"
+    10: "WitchPoisonAction — poison"
+    11: "PiedPiperEnchantAction — enchant"
+    12: "FoxInspectAction — sniff"
+    13: "SeerInspectAction — inspect"
+    14: "KiraGuessAction — role_guess"
+
+services:
+  LobbyService:
+    - "createRoom(nickname, locale) → Room — unique 6-char code, creates host as narrator"
+    - "joinRoom(Room, nickname, Request) → Player — validates status/duplicate/max24, fires PlayerJoined"
+    - "validateGameStart(Room) → errors[] — min4, role count match, faction presence, Two Sisters=2, Three Brothers=3, solo max 1"
+
+  ActionService:
+    - "submit(Player, data) → NightAction — validates narrator/alive/phase/role/duplicate, stores, appends action_history, fires NightActionSubmitted"
+
+  VotingService:
+    - "submitVote(voter, target, state, round_type) → Vote — validates all rules, slave lock, fires VoteSubmitted"
+    - "tally(state, round_type) → counts[]"
+    - "resolve(state) → DB transaction, ties: Scapegoat override, no random elimination, Village Idiot spare, Elder survive, death chains, win check"
+    - "openDefense(state) → defense_window_open=true, fires DefenseWindowOpened"
+    - "closeDefense(state) → defense_window_open=false, fires DefenseWindowClosed, opens final vote"
+    - "openFinalVote(state) → clears initial votes, vote_phase=final, fires FinalVoteOpened"
+
+  RoleAssignmentService:
+    - "assign(Room) → GameState — DB transaction, builds pool, shuffles, assigns, creates state with full data"
+    - "Fires GameStarted + RoleAssigned per player"
+    - "Notifies Two Sisters, Three Brothers, Wolf pack immediately"
+    - "Sets silencer_ability_count: 1 if ≤10 players, 2 if >10"
+
+# ============================================================
+# VOTE FLOW
+# ============================================================
+vote_flow:
+  phases:
+    1: "initial_vote — voting opens, slaves locked until master votes"
+    2: "defense_window — narrator opens/closes manually, verbal only, no app interaction"
+    3: "final_vote — all previous votes cleared, everyone votes again"
+    4: "resolution — tally locked, tie handling, announcements"
+  defense_window:
+    controlled_by: "narrator only"
+    player_interaction: "none — verbal and physical only"
+    narrator_chooses_who_speaks: true
+  tie_handling:
+    scapegoat: "eliminated first, submits decree before death"
+    second_vote: "among tied players only"
+    still_tied: "no elimination — never random"
+  slave_vote: "must wait for master, can only confirm master's choice"
+  stuttering_judge: "hidden button in vote panel, narrator triggers second vote from dashboard"
+
+# ============================================================
+# NIGHT MODES
+# ============================================================
+night_modes:
+  narrator_driven:
+    description: "Narrator taps to wake each role one by one. Player screens do not change — narrator calls verbally."
+    fallback: "Narrator manually advances at all times"
+  simultaneous:
+    description: "All players act at once. Gate opens when all submit. Decoy players submit fake action to check in."
+    fallback: "Narrator Force Resolve button — no auto-timeout ever"
+
+# ============================================================
+# DECOY SYSTEM
+# ============================================================
+decoy_system:
+  purpose: "All players see visually identical night panel regardless of role"
+  types: [math, riddles, count, unscramble, sequence]
+  storage: "lang/decoys.php only — no DB, no events"
+  mode_2: "decoy submission counts as gate check-in"
+  narrator_visibility: "never — narrator never sees decoy activity"
+  counts:
+    math: 10
+    riddles: 10
+    counts: 5
+    unscrambles: 10
+    sequences: 5
+
+# ============================================================
+# LOCALIZATION
+# ============================================================
+localization:
+  languages: [en]
+  structure_ready_for: "any additional language — add lang/{code}/ mirror"
+  files:
+    ui: "all UI strings"
+    roles: "role names + descriptions + faction labels + ability descriptions (27 roles)"
+    game: "phase labels, elimination messages, win messages per faction, death messages, night result messages"
+    narration: "per-role narrator prompt cards (wake/act/sleep), Bear Tamer text, defense window text, Scapegoat decree text"
+    lobby: "lobby labels, validation error messages, difficulty setting labels, join/create instructions"
+    decoys: "math/riddles/counts/unscrambles/sequences puzzles with answers"
+  rule: "ALL user-facing strings via __('key') — NEVER hardcode text in PHP or Blade"
+  locale_storage: "session key 'locale'"
+  locale_route: "GET /locale/{locale} → redirect home"
+
+# ============================================================
+# UI DESIGN SYSTEM
+# ============================================================
+ui:
+  atmosphere: "Mystical forest — deep greens, moonlight silver, ancient wood. Dark, immersive, fog and vignette."
+  player_screen_philosophy: "Minimal — phones face down except at key moments"
+
+  fonts:
+    heading: "Cinzel (serif) — headings, role names, room codes, phase titles"
+    body: "Lora (serif) — body text, descriptions, game messages"
+    note: "Import both from Google Fonts in app.css"
+
+  colors:
+    bg_primary: "#080C0A"           # near-black with forest undertone
+    bg_surface: "#101A13"           # dark forest floor
+    bg_elevated: "#1A2B1E"          # elevated card surface
+    text_primary: "#D4E8D0"         # moonlit silver-green
+    text_secondary: "#7A9E82"       # muted forest green
+    accent_moon: "#A8C5B0"          # moonlight silver-green — primary accent
+    accent_danger: "#8B2020"        # blood red — deaths, danger
+    accent_village: "#2D5A3D"       # deep forest green — village faction
+    accent_werewolf: "#4A2010"      # dark ember — werewolf faction
+    accent_neutral: "#3A3A5A"       # moonlit purple — neutral faction
+    accent_lovers: "#6B3A5A"        # twilight rose — lovers
+    masked_card: "#050805"          # void black — masked role card
+    dead_player: "#1A2018"          # faded forest — dead player
+    fog_color: "rgba(168, 197, 176, 0.04)"  # subtle fog overlay
+
+  components:
+    phase_overlay: ".phase-overlay + -night/-day/-voting/-defense/-finished — full-screen phase transitions"
+    role_card_masked: ".card-masked — void black, atmospheric, no image, hold-to-reveal hint"
+    role_card_revealed: ".card-revealed — role image as background with dark gradient, text bottom-aligned"
+    fog_vignette: ".fog-layer / .vignette — atmospheric background layers"
+    hold_to_reveal: "required for role card and submitted night actions"
+
+  animations:
+    - "phaseOverlayIn (0.6s) — phase transitions"
+    - "fogDrift — ambient fog movement"
+    - "moonGlow — pulsing moonlight on accents"
+    - "elementFadeIn — content appearance"
+    - "rustleLeaves — subtle background texture"
+    - "bellToll — elimination sound cue"
+
+  narrator_dashboard:
+    layout:
+      - "phase_bar (top) — dark aesthetic, current phase + round"
+      - "player_grid (left) — information-first, glanceable during live game"
+      - "live_areas_3_tabs (right) — Event Log / Action Feed / Relations"
+      - "night_or_vote_controls (bottom)"
+    player_card:
+      - "nickname (Lora)"
+      - "role_name + faction_color_border"
+      - "status (alive/dead/disconnected)"
+      - "mode_2_submission_badge"
+      - "special_badges: silenced / slave / enchanted / infected / no_vote / idiot / kira_guesses"
+      - "kick_button"
+      - "send_message_button"
+    design_note: "Dark aesthetic, information-first layout — readable at a glance during live game"
+
+  player_cards:
+    masked_state: "Void black, atmospheric face, hold-to-reveal hint — no role information visible"
+    revealed_state: "Dramatic — role image as full card background, dark gradient overlay, role info bottom-aligned"
+    reveal_animation: "Strong hold-to-reveal — dramatic moment, then clean information display"
+    image_system:
+      standard: "public/images/roles/{role_key}.png — 400×560px"
+      retina: "public/images/roles/{role_key}@2x.png — 800×1120px"
+      fallback: "public/images/roles/placeholder.svg — moonlit humanoid silhouette, accent_moon stroke"
+      note: "Images shown only on revealed state. Masked state never shows images."
+
+  css_rules:
+    - "All theme values via CSS @theme variables in app.css — NEVER hardcode hex in Blade or components"
+    - "NO tailwind.config.js — CSS-first config only"
+    - "x-cloak: [x-cloak]{display:none!important} for Alpine.js"
+
+# ============================================================
+# RAILWAY DEPLOYMENT
+# ============================================================
+railway:
+  services:
+    app:
+      start_command: "php artisan migrate --force && php artisan optimize && frankenphp run --config /etc/caddy/Caddyfile"
+      config_file: "railway.app.json"
+      public: true
+    reverb:
+      start_command: "php artisan reverb:start --host=0.0.0.0 --port=8080"
+      config_file: "railway.reverb.json"
+      public: true
+      port: 8080
+    queue:
+      start_command: "php artisan queue:work --tries=3 --timeout=60"
+      config_file: "railway.queue.json"
+      public: false
+  database: "postgresql_managed — DATABASE_URL auto-injected"
+
+  critical_rules:
+    - "ALL connections must use HTTPS/WSS in production — no exceptions"
+    - "APP_URL must always be https:// in production"
+    - "REVERB_SCHEME must always be https in production"
+    - "VITE_REVERB_SCHEME must always be https in production"
+    - "forceTLS must be true in bootstrap.js when scheme is https"
+    - "Railway handles TLS termination externally — Reverb runs plain WS on port 8080 internally"
+    - "NEVER mix HTTP and HTTPS in the same deployment"
+    - "NgrokHeaders middleware applied in local environment ONLY — NEVER production"
+    - "NEVER use php artisan migrate:fresh in production — only migrate --force"
+    - "SQLite: local dev only — production always PostgreSQL"
+
+  env_vars_required:
+    - "APP_NAME, APP_ENV=production, APP_KEY, APP_DEBUG=false"
+    - "APP_URL=https://your-app.up.railway.app"
+    - "DB_CONNECTION=pgsql, DATABASE_URL=\${DATABASE_URL}"
+    - "BROADCAST_CONNECTION=reverb, QUEUE_CONNECTION=database"
+    - "SESSION_DRIVER=database, CACHE_STORE=database, LOG_CHANNEL=stderr"
+    - "REVERB_APP_ID, REVERB_APP_KEY, REVERB_APP_SECRET"
+    - "REVERB_HOST=your-reverb.up.railway.app, REVERB_PORT=443, REVERB_SCHEME=https"
+    - "VITE_REVERB_APP_KEY, VITE_REVERB_HOST, VITE_REVERB_PORT=443, VITE_REVERB_SCHEME=https"
+
+# ============================================================
+# ARCHITECTURE RULES — BINDING CONSTRAINTS
+# ============================================================
+architecture:
+  rules:
+    1: "Controllers are thin — receive request, call Service, return response. NEVER game logic."
+    2: "PhaseManager is the ONLY class allowed to change phase — NEVER write $state->phase directly elsewhere."
+    3: "Actions are never resolved on submission — store pending (resolved_at=null). Resolution only in ActionResolver::resolve()."
+    4: "Never broadcast directly — fire Events with ShouldBroadcast. Never Broadcast::channel() from controllers or services."
+    5: "Sensitive data only on private player channels — roles, night results, lover identity, slave info, Kira results on player.{id} only."
+    6: "WinConditionChecker runs after every elimination — after PlayerEliminated, vote resolution, and every enchant."
+    7: "No hardcoded role logic in Engine — role behavior lives in role/action classes. Engine calls interfaces only."
+    8: "All user-facing strings through lang files — NEVER hardcode text in PHP or Blade."
+    9: "Death chains fully resolve before WinConditionChecker — Lover death, Hunter shot, Knight infection all complete first."
+    10: "Narrator is never a player — no role_id, not in player lists, cannot vote or act."
+    11: "Every request verified against ownership — session_token resolves Player, verify room_id match, verify role/permission."
+    12: "No mixed content ever — APP_URL and REVERB must use same scheme. Production: always HTTPS/WSS."
+    13: "NgrokHeaders middleware: local only — never applied in production."
+    14: "SQLite: local dev only — production always PostgreSQL on Railway."
+    15: "Defense window is narrator-controlled — opens and closes manually. Never auto-advances."
+    16: "Silence clears automatically at night transition — never persists across phases."
+    17: "Devoted Servant swap is invisible — pre-submitted, applied before announcement, no UI tells ever."
+    18: "Seat order is set in lobby and locked at game start — never changes mid-game."
+
+# ============================================================
+# PERMISSIONS & SECURITY
+# ============================================================
+permissions:
+  - "session_token cookie is the only identity — no user accounts"
+  - "IdentifyPlayer middleware merges _player onto every web request"
+  - "Every action verifies: session_token → Player → room_id match → role/permission"
+  - "Narrator routes verify is_narrator=true"
+  - "Night action submits verify: player alive, phase=night, role matches action type, no duplicate"
+  - "Vote submits verify: player alive, phase=voting, not banned, slave lock enforced server-side"
+  - "Sensitive data flows through player.{id} channel only — never room.{id}"
+  - "Kira identity flows through narrator.{roomId} only"
+  - "SuspiciousAccessAttempt event fired on unauthorized access attempts"
+
+# ============================================================
+# TESTING
+# ============================================================
+testing:
+  framework: pest
+  run_command: "php artisan test --compact"
+  rules:
+    - "Every service method must have feature tests"
+    - "Every controller action must have feature tests"
+    - "Every Livewire component must have feature tests"
+    - "Every night action must test: phase check, alive check, role check, duplicate check"
+    - "Every vote action must test: slave lock, ban check, silencer settings"
+    - "WebSocket events must be faked in tests — no real broadcasting"
+    - "Use model factories for all test data"
+    - "No N+1 — assert eager loading in critical views"
+    - "Migration tests: php artisan migrate runs clean"
+    - "Seeder tests: all 27 roles seeded correctly"
+  coverage:
+    - LobbyServiceTest
+    - ActionServiceTest
+    - VotingServiceTest
+    - RoleAssignmentServiceTest
+    - GameEngineTest
+    - WinConditionCheckerTest
+    - ActionResolverTest
+    - NightActionTest
+    - ChannelAuthTest
+
+# ============================================================
+# DEFINITION OF DONE (DoD)
+# ============================================================
+definition_of_done:
+  - "php artisan test --compact — all tests pass"
+  - "vendor/bin/pint --dirty --format agent — zero issues"
+  - "No N+1 queries — verified with Debugbar"
+  - "No mixed content (HTTP/HTTPS) possible from this change"
+  - "All WebSocket events faked in tests — no real broadcasting"
+  - "No hardcoded strings in PHP or Blade — all via __('key')"
+  - "No business logic in controllers — all in services"
+  - "No direct $state->phase writes — only PhaseManager"
+  - "No direct broadcasts — only ShouldBroadcast events"
+  - "Every tasks.md task has a matching Jira Sous-tâche"
+  - "Spec archived via /opsx:archive"
+  - "Jira ticket transitioned to TERMINE"
+  - "PR created targeting main"
+
+# ============================================================
+# FORBIDDEN — CODE & ARCHITECTURE
+# ============================================================
+forbidden:
+  - "NEVER write $state->phase directly — only PhaseManager"
+  - "NEVER put business logic in controllers"
+  - "NEVER broadcast directly from controllers or services"
+  - "NEVER send sensitive data on room.{id} — use player.{id} only"
+  - "NEVER resolve actions on submission — store pending, resolve in ActionResolver"
+  - "NEVER hardcode FR/EN text in PHP or Blade"
+  - "NEVER use tailwind.config.js — CSS-first only"
+  - "NEVER hardcode hex colors in Blade or components — use CSS variables"
+  - "NEVER use php artisan migrate:fresh in production"
+  - "NEVER apply NgrokHeaders in production"
+  - "NEVER use SQLite in production"
+  - "NEVER mix HTTP and HTTPS connections"
+  - "NEVER introduce Redis, Vue, React, Pusher service, Ngrok, tunnel services"
+  - "NEVER run WinConditionChecker before death chains complete"
+  - "NEVER change seat order after game start"
+  - "NEVER auto-advance defense window"
+  - "NEVER create new base folders without approval"
+  - "NEVER change dependencies without approval"
+  - "NEVER delete tests without approval"
+  - "NEVER push to main"
+
+# ============================================================
+# EDGE CASES — MUST HANDLE
+# ============================================================
+edge_cases:
+  lobby:
+    - "Duplicate nickname in same room → reject with error"
+    - "Room full (>24 players) → reject"
+    - "Room not in 'waiting' status → reject join"
+    - "Two Sisters: exactly 0 or 2 → lobby validation blocks start"
+    - "Three Brothers: exactly 0 or 3 → lobby validation blocks start"
+    - "Solo roles max 1 each → lobby validation blocks start"
+    - "Role count ≠ player count → lobby validation blocks start"
+    - "Min 4 players → lobby validation blocks start"
+
+  night_actions:
+    - "Player not alive → reject action"
+    - "Wrong phase → reject action"
+    - "Role doesn't match action type → reject"
+    - "Duplicate action submission → reject"
+    - "Bodyguard protecting same player twice ever → reject"
+    - "Seer inspecting same player twice → reject"
+    - "Fox loses ability permanently on wrong sniff"
+    - "Big Bad Wolf extra kill unavailable after any wolf dies"
+    - "Wolf Father convert replaces kill entirely that night"
+    - "White Werewolf solo kill unavailable on odd rounds"
+    - "Kira skip on night 1"
+    - "Kira 0 guesses → silent death, unknown cause"
+    - "Master enslaves freed when master dies"
+
+  votes:
+    - "Slave vote locked until master votes"
+    - "Banned player cannot vote"
+    - "Silenced player + vote ban setting → cannot vote"
+    - "Village Idiot: survive vote, lose voting permanently"
+    - "Elder: survive first wolf attack silently"
+    - "Elder voted out → all village abilities disabled"
+    - "Scapegoat on tie: submits decree before elimination"
+    - "Tie with no Scapegoat, second vote still tied → no elimination"
+    - "Devoted Servant: swap invisible, before announcement"
+
+  win_conditions:
+    - "Angel: wolf kill round 1 does NOT trigger win"
+    - "Angel: survives round 1 vote → joins village from round 2"
+    - "Death chains complete before WinConditionChecker"
+    - "Hunter shot → triggers death chain → win check"
+    - "Lover death → death chain → win check"
+    - "Knight curse: infected wolf dies start of NEXT night, before all else"
+    - "Pied Piper win check after every enchant"
+    - "Wolf Hound: counts as wolf for Fox/Village win if chose werewolf"
+
+  websocket:
+    - "Mixed content (HTTP/HTTPS) → immediate blocker, never ignore"
+    - "Player receives another player's private channel data → 403"
+    - "Narrator receives player.{id} data → impossible by channel auth"
+    - "Disconnected player → PlayerLeft event, narrator sees disconnected badge"
+
+# ============================================================
+# REFERENCE TABLE — Initial Tickets
+# ============================================================
+# Agent reads this table during INIT to create Jira tickets.
+# Fill in real MF-X keys after INIT confirmation block.
+# Change names are the single source of truth for branch naming.
+
+# | Order | Key   | Feature                              | Change Name              | Branch                                | Nature     |
+# |-------|-------|--------------------------------------|--------------------------|---------------------------------------|------------|
+# | 1     | MF-?  | Project Scaffold & Railway Config    | project-scaffold         | featureAI/project-scaffold            | featureAI  |
+# | 2     | MF-?  | Database Migrations & Models         | database-migrations      | featureAI/database-migrations         | featureAI  |
+# | 3     | MF-?  | Authentication & AppServiceProvider  | authentication           | featureAI/authentication              | featureAI  |
+# | 4     | MF-?  | Lobby — CreateRoom, JoinRoom         | lobby-create-join        | featureAI/lobby-create-join           | featureAI  |
+# | 5     | MF-?  | NarratorLobby — Seat Order & Roles   | narrator-lobby           | featureAI/narrator-lobby              | featureAI  |
+# | 6     | MF-?  | Game Engine & Services               | game-engine              | featureAI/game-engine                 | featureAI  |
+# | 7     | MF-?  | Night Actions & ActionResolver       | night-actions            | featureAI/night-actions               | featureAI  |
+# | 8     | MF-?  | Voting System & VotingService        | voting-system            | featureAI/voting-system               | featureAI  |
+# | 9     | MF-?  | Role Assignment & RoleAssignmentSvc  | role-assignment          | featureAI/role-assignment             | featureAI  |
+# | 10    | MF-?  | Win Condition Checker                | win-conditions           | featureAI/win-conditions              | featureAI  |
+# | 11    | MF-?  | WebSocket Events (all 21)            | websocket-events         | featureAI/websocket-events            | featureAI  |
+# | 12    | MF-?  | PlayerGameView & Night Panels        | player-game-view         | featureAI/player-game-view            | featureAI  |
+# | 13    | MF-?  | NarratorDashboard                    | narrator-dashboard       | featureAI/narrator-dashboard          | featureAI  |
+# | 14    | MF-?  | Decoy System                         | decoy-system             | featureAI/decoy-system                | featureAI  |
+# | 15    | MF-?  | Role Image System                    | role-image-system        | featureAI/role-image-system           | featureAI  |
+# | 16    | MF-?  | Special Role Mechanics               | special-role-mechanics   | featureAI/special-role-mechanics      | featureAI  |
+# | 17    | MF-?  | Night Mode — Simultaneous            | night-mode-simultaneous  | featureAI/night-mode-simultaneous     | featureAI  |
+# | 18    | MF-?  | Localization (EN only, FR ready)     | localization             | featureAI/localization                | featureAI  |
+# | 19    | MF-?  | Railway Production Deployment        | railway-deployment       | featureAI/railway-deployment          | featureAI  |
+# | 20    | MF-?  | Final Integration & Smoke Test       | final-integration        | featureAI/final-integration           | featureAI  |
+
+# > Copy this table into workflow.md REFERENCE TABLE section.
+# > Fill in real MF-X keys after INIT.
+
+# ============================================================
+# PROJECT DIRECTORY STRUCTURE
+# ============================================================
+directory_structure:
+  root:
+    - "AGENTS.md, openspec/config.yaml, composer.json, package.json"
+    - "vite.config.js, phpunit.xml, pint.json, Caddyfile"
+    - "railway.app.json, railway.reverb.json, railway.queue.json"
+  app:
+    Concerns: []
+    Events: "21 event classes — all implement ShouldBroadcast"
+    Game:
+      Actions: "14 action classes + ActionInterface + BaseAction"
+      Engine: "GameEngine, PhaseManager, ActionResolver, WinConditionChecker"
+      Factions: "6 faction classes + FactionInterface"
+      Phases: "5 phase classes + PhaseInterface"
+      Roles: "27 role classes + RoleInterface + BaseRole"
+      Services: "LobbyService, ActionService, VotingService, RoleAssignmentService"
+    Helpers: "QrHelper"
+    Http:
+      Controllers: "Controller, LobbyController, VoteController, DefenseController"
+      Middleware: "IdentifyPlayer, NgrokHeaders"
+    Livewire:
+      Lobby: "CreateRoom, JoinRoom"
+      Narrator: "NarratorDashboard, NarratorLobby"
+      Player: "PlayerGameView, PlayerLobby, NightAction, RoleCard, VotingPanel"
+      Shared: "PlayerList"
+    Models: "Room, Player, Role, GameState, NightAction, Vote, CoupleBond"
+    Providers: "AppServiceProvider"
+  config: "app, auth, broadcasting, cache, database, livewire, reverb, session, cors"
+  database: "7 migrations in order, DatabaseSeeder, RoleSeeder"
+  lang:
+    en: "ui.php, roles.php, game.php, narration.php, lobby.php, decoys.php"
+    note: "FR mirror ready — add lang/fr/ with same files when needed"
+  resources:
+    css: "app.css (full theme)"
+    js: "app.js, bootstrap.js"
+    views:
+      layouts: "app.blade.php"
+      livewire:
+        lobby: "create-room.blade.php, join-room.blade.php"
+        narrator: "narrator-dashboard.blade.php, narrator-lobby.blade.php"
+        player: "player-game-view.blade.php, player-lobby.blade.php, night-action.blade.php, role-card.blade.php, voting-panel.blade.php"
+        shared: "player-list.blade.php"
+  routes: "web.php, channels.php, console.php"
+  public:
+    images:
+      roles: "placeholder.svg (created at scaffold) + {role_key}.png files (added later)"
+  openspec: "config.yaml, specs/, changes/"
+
+# ============================================================
+# FACTIONS & PHASES
+# ============================================================
+factions:
+  interface: "FactionInterface"
+  classes:
+    - VillageFaction
+    - WerewolfFaction
+    - NeutralFaction
+    - LoversFaction
+    - WhiteWerewolfFaction
+    - PiedPiperFaction
+  note: "WinConditionChecker calls FactionInterface — no hardcoded faction strings in Engine"
+
+phases:
+  interface: "PhaseInterface"
+  classes:
+    - WaitingPhase
+    - NightPhase
+    - DayPhase
+    - DefensePhase
+    - VotingPhase
+  transitions:
+    waiting: [night]
+    night: [day, finished]
+    day: [defense, voting]
+    defense: [voting]
+    voting: [night, day, finished]
+  note: "PhaseManager is the ONLY class that instantiates and applies phase transitions"
+
+# ============================================================
+# HELPERS
+# ============================================================
+helpers:
+  QrHelper:
+    location: "app/Helpers/QrHelper.php"
+    method: "public static function generate(string $data): string"
+    implementation: |
+      $options = new QROptions([
+          'svgAddXmlHeader' => false,
+          'eccLevel' => EccLevel::M,
+          'scale' => 8
+      ]);
+      return (new QRCode($options))->render($data);
+    usage: "QrHelper::generate(route('room.join', $room->code)) — generates SVG QR code"
+
+# ============================================================
+# APP SERVICE PROVIDER
+# ============================================================
+app_service_provider:
+  boot_exact: |
+    Date::use(CarbonImmutable::class);
+    DB::prohibitDestructiveCommands(app()->isProduction());
+
+    $locale = session('locale');
+    if ($locale && in_array($locale, ['en'])) {
+        app()->setLocale($locale);
+    }
+
+    auth()->viaRequest('session-token', function ($request) {
+        $token = $request->cookie('session_token');
+        return $token ? Player::where('session_token', $token)->first() : null;
+    });
+  notes:
+    - "locale array will expand when FR is added — currently ['en'] only"
+    - "session-token guard must be registered in config/auth.php"
+    - "DB::prohibitDestructiveCommands ensures no accidental migrate:fresh in production"
+
+# ============================================================
+# CONFIG FILES — EXACT CONTENT
+# ============================================================
+config_files:
+  auth_php:
+    guards_addition: |
+      'session-token' => ['driver' => 'session-token'],
+    note: "Add alongside the default 'web' guard"
+
+  reverb_php:
+    exact: |
+      'servers' => ['reverb' => ['host' => '0.0.0.0', 'port' => env('REVERB_SERVER_PORT', 8080)]],
+      'apps' => ['provider' => 'config', 'apps' => [[
+          'key' => env('REVERB_APP_KEY'),
+          'secret' => env('REVERB_APP_SECRET'),
+          'app_id' => env('REVERB_APP_ID'),
+          'options' => [
+              'host' => env('REVERB_HOST'),
+              'port' => env('REVERB_PORT', 443),
+              'scheme' => env('REVERB_SCHEME', 'https'),
+              'useTLS' => env('REVERB_SCHEME', 'https') === 'https',
+          ],
+          'allowed_origins' => ['*'],
+          'ping_interval' => 60,
+      ]]],
+
+  livewire_php:
+    key_settings: |
+      'inject_assets' => true,
+      'navigate' => ['show_progress_bar' => true, 'progress_bar_color' => '#A8C5B0'],
+      'payload' => ['max_size' => 1024*1024, 'max_nesting_depth' => 10, 'max_calls' => 50, 'max_components' => 200],
+    note: "progress_bar_color updated to MafiaTown accent_moon"
+
+  bootstrap_app_php:
+    exact: |
+      $middleware->validateCsrfTokens(except: ['/broadcasting/auth']);
+      $middleware->appendToGroup('web', IdentifyPlayer::class);
+      $middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_HOST | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO);
+      if (app()->environment('local')) {
+          $middleware->prepend(NgrokHeaders::class);
+      }
+    note: "NgrokHeaders prepended ONLY in local environment — never production"
+
+# ============================================================
+# VITE CONFIG — EXACT CONTENT
+# ============================================================
+vite_config:
+  exact: |
+    import { defineConfig } from 'vite';
+    import laravel from 'laravel-vite-plugin';
+    import tailwindcss from '@tailwindcss/vite';
+
+    export default defineConfig({
+        plugins: [
+            laravel({ inputs: ['resources/css/app.css', 'resources/js/app.js'] }),
+            tailwindcss(),
+        ],
+        server: { cors: true, ignore: ['storage/framework/views'] },
+    });
+
+# ============================================================
+# BOOTSTRAP.JS — EXACT CONTENT
+# ============================================================
+bootstrap_js:
+  exact: |
+    import axios from 'axios';
+    window.axios = axios;
+    window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
+
+    import Echo from 'laravel-echo';
+    import Pusher from 'pusher-js';
+    window.Pusher = Pusher;
+
+    window.Echo = new Echo({
+        broadcaster: 'reverb',
+        key: import.meta.env.VITE_REVERB_APP_KEY,
+        wsHost: import.meta.env.VITE_REVERB_HOST,
+        wsPort: import.meta.env.VITE_REVERB_PORT ?? 443,
+        wssPort: import.meta.env.VITE_REVERB_PORT ?? 443,
+        forceTLS: (import.meta.env.VITE_REVERB_SCHEME ?? 'https') === 'https',
+        enabledTransports: ['ws', 'wss'],
+        authEndpoint: '/broadcasting/auth',
+        csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content'),
+    });
+  critical: "forceTLS reads from VITE_REVERB_SCHEME — NEVER hardcode true or false"
+
+# ============================================================
+# BASE LAYOUT — app.blade.php
+# ============================================================
+base_layout:
+  fonts: "Cinzel (400,600,700) + Lora (300,400,500,600) from Google Fonts"
+  font_import_url: "https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Lora:wght@300;400;500;600&display=swap"
+  structure: |
+    <!DOCTYPE html>
+    <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="dark">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{{ config('app.name') }}</title>
+        <meta name="csrf-token" content="{{ csrf_token() }}">
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="{font_import_url}" rel="stylesheet">
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+        @livewireStyles
+    </head>
+    <body class="bg-[#080C0A] text-[#D4E8D0] antialiased min-h-screen font-sans">
+        <div class="fog-layer"></div>
+        <div class="vignette"></div>
+        <div class="min-h-screen flex flex-col relative z-10">
+            <main class="flex-1">{{ $slot ?? '' }}@yield('content', '')</main>
+        </div>
+        @livewireScripts
+    </body>
+    </html>
+  note: "bg and text colors use MafiaTown palette — not lwolftown values"
+
+# ============================================================
+# CSS THEME — app.css EXACT STRUCTURE (MafiaTown palette)
+# ============================================================
+css_theme:
+  structure: |
+    @import 'tailwindcss';
+    @source '../views';
+    @custom-variant dark (&:where(.dark, .dark *));
+
+    @theme {
+        --font-sans: 'Lora', ui-serif, Georgia, Cambria, serif;
+        --font-serif: 'Cinzel', ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif;
+        --color-bg-primary: #080C0A;
+        --color-bg-surface: #101A13;
+        --color-bg-elevated: #1A2B1E;
+        --color-text-primary: #D4E8D0;
+        --color-text-secondary: #7A9E82;
+        --color-accent-moon: #A8C5B0;
+        --color-accent-danger: #8B2020;
+        --color-accent-village: #2D5A3D;
+        --color-accent-werewolf: #4A2010;
+        --color-accent-neutral: #3A3A5A;
+        --color-accent-lovers: #6B3A5A;
+        --color-masked-card: #050805;
+        --color-dead-player: #1A2018;
+    }
+
+    @layer components {
+        .phase-overlay { @apply fixed inset-0 z-50 flex items-center justify-center; animation: phaseOverlayIn 0.6s ease-in-out forwards; }
+        .phase-overlay-night { background: radial-gradient(ellipse at center, #080C0A 0%, #000000 70%); }
+        .phase-overlay-day { background: radial-gradient(ellipse at center, #101A13 0%, #080C0A 70%); }
+        .phase-overlay-voting { background: radial-gradient(ellipse at center, #1A0A0A 0%, #080C0A 70%); }
+        .phase-overlay-defense { background: radial-gradient(ellipse at center, #0A0A1A 0%, #080C0A 70%); }
+        .phase-overlay-finished { background: radial-gradient(ellipse at center, #A8C5B0 0%, #101A13 70%); }
+        .card-masked { @apply border-2 border-[#A8C5B0]/20; background: linear-gradient(135deg, #101A13 0%, #050805 100%); }
+        .card-revealed { @apply border-2 border-[#A8C5B0]/60; background: linear-gradient(135deg, #1A2B1E 0%, #101A13 100%); }
+        .fog-layer { position:fixed; inset:0; pointer-events:none; z-index:0; background: radial-gradient(ellipse at 50% 100%, rgba(168,197,176,0.04) 0%, transparent 60%); }
+        .vignette { position:fixed; inset:0; pointer-events:none; z-index:1; background: radial-gradient(ellipse at center, transparent 50%, rgba(0,0,0,0.7) 100%); }
+    }
+
+    @keyframes phaseOverlayIn { 0%{opacity:0} 30%{opacity:1} 70%{opacity:1} 100%{opacity:0} }
+    @keyframes fogDrift { 0%{transform:translateX(0) translateY(0);opacity:0.2} 50%{opacity:0.5} 100%{transform:translateX(-5%) translateY(-2%);opacity:0.15} }
+    @keyframes moonGlow { 0%,100%{box-shadow:0 0 5px rgba(168,197,176,0.15)} 50%{box-shadow:0 0 20px rgba(168,197,176,0.35)} }
+    @keyframes elementFadeIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
+    @keyframes rustleLeaves { 0%,100%{opacity:0.3} 50%{opacity:0.6} 25%,75%{opacity:0.45} }
+    @keyframes bellToll { 0%{transform:scale(0.5);opacity:0} 20%{transform:scale(1.2);opacity:1} 40%{transform:scale(0.9);opacity:1} 60%{transform:scale(1.05);opacity:0.8} 100%{transform:scale(1);opacity:0} }
+    [x-cloak] { display: none !important; }
+  notes:
+    - "font-sans is Lora — body text uses serif for mystical feel"
+    - "font-serif is Cinzel — headings, role names, room codes, phase titles"
+    - "All colors reference --color-* variables — NEVER hardcode hex in Blade"
+    - "phase-overlay-defense added — missing from old project"
+    - "moonGlow replaces pulseGlow and candleFlicker — matches forest theme"
+    - "rustleLeaves replaces candleFlicker"
+
+# ============================================================
+# GAME OVER SCREEN
+# ============================================================
+game_over:
+  display:
+    - "Winning faction prominent with faction color"
+    - "Winner list with nicknames and roles"
+    - "Full role reveal — every player + their role shown publicly"
+    - "Game summary — rounds played, eliminations, key events"
+  actions:
+    start_new_game:
+      clears: [game_states, night_actions, votes, couple_bonds]
+      resets: "all player records: role_id=null, is_alive=true, voting_banned=false, is_silenced=false, is_slave=false, master_id=null, seat_position preserved"
+      result: "returns to lobby with same players, role composition preserved as starting point"
+      rule: "NEVER create new room — reuse existing room"
+    end_session:
+      result: "dissolves room entirely — all records cleared"
+
+# ============================================================
+# DISCONNECT HANDLING
+# ============================================================
+disconnect:
+  reconnect_window: "2 minutes"
+  on_reconnect: "player rejoins seamlessly, session_token cookie still valid"
+  on_timeout: "force-kill player → WinConditionChecker runs"
+  death_chain: "NO death chain effects on disconnect death — Hunter shot, Lover death NOT triggered"
+  narrator_view: "player card shows disconnected (orange dot)"
+  event: "PlayerLeft fires immediately on disconnect"
+
+# ============================================================
+# ADDITIONAL EDGE CASES (from scratch.md Section 25)
+# ============================================================
+edge_cases_additional:
+  disconnect:
+    - "2-min reconnect window on disconnect"
+    - "Force-kill after timeout → WinConditionChecker runs"
+    - "Disconnect death does NOT trigger Hunter shot or Lover death chain"
+
+  silencer:
+    - "Cannot silence same player twice in a row"
+    - "Silence clears every night — never persists"
+    - "Can silence any player regardless of faction"
+
+  new_game:
+    - "Reuse existing room — NEVER create new room for New Game"
+    - "Clear: game_states, night_actions, votes, couple_bonds"
+    - "Reset player records — preserve seat_position and nicknames"
+    - "Role composition preserved as starting point in lobby"
+
+  devoted_servant:
+    - "Pre-submitted at vote phase START — before anyone is eliminated"
+    - "Applied BEFORE role reveal — swap prompt never visible to others"
+    - "Devoted Servant swap is invisible — no UI tells, no public indication"
+
+  scapegoat:
+    - "Decree submitted BEFORE elimination announced"
+    - "Scapegoat eliminated first on tie, then decree applied"
+
+  white_werewolf:
+    - "Night 1: no, Night 2: yes, Night 3: no, Night 4: yes (even rounds only)"
+
+  knight_rusty_sword:
+    - "Infection set the night Knight is killed by wolves"
+    - "Infected wolf dies START of NEXT night — before all other actions"
+
+  fox:
+    - "Loses ability permanently on wrong sniff — no recovery ever"
+    - "Wolf Hound (chose wolf) + White Werewolf count as wolves for Fox sniff"
+
+  elder:
+    - "Vote-out: elder_abilities_disabled=true — ALL village panels switch to decoy from next night"
+    - "First wolf attack: Elder survives silently — no public announcement"
+
+  wolf_hound:
+    - "Faction set at runtime night 1 — not before"
+    - "NOT added to wolf channel until explicit choice made"
+
+  witch:
+    - "Save evaluated before poison in resolution"
+    - "Kill target shown to Witch first, then she decides"
+    - "Both potions independent — can use 0, 1, or 2 same night"
+
+  kira:
+    - "Cannot guess 'villager' role"
+    - "Silent death on 0 guesses — announced as unknown cause"
+    - "Kira can kill Master even if enslaved by Master"
+
+  pied_piper:
+    - "Win check after EVERY enchant — not just eliminations"
+
+  angel:
+    - "Wolf kill round 1 does NOT trigger Angel win"
+    - "Survives round 1 vote → joins village from round 2"
+
+  bear_tamer:
+    - "Growl based on seat_order adjacency — not role proximity"
+
+  master:
+    - "Slaves must confirm master's vote — cannot change target"
+    - "Freed on master death — vote panels unlock permanently"
+
+# ============================================================
+# RAILWAY — EXACT JSON CONFIG FILES
+# ============================================================
+railway_config_files:
+  railway_app_json: |
+    {
+      "$schema": "https://railway.com/railway.schema.json",
+      "build": { "builder": "RAILPACK" },
+      "deploy": {
+        "startCommand": "php artisan migrate --force && php artisan optimize && frankenphp run --config /etc/caddy/Caddyfile",
+        "healthcheckPath": "/",
+        "healthcheckTimeout": 30,
+        "restartPolicyType": "ON_FAILURE"
+      }
+    }
+
+  railway_reverb_json: |
+    {
+      "$schema": "https://railway.com/railway.schema.json",
+      "build": { "builder": "RAILPACK" },
+      "deploy": {
+        "startCommand": "php artisan reverb:start --host=0.0.0.0 --port=8080",
+        "restartPolicyType": "ALWAYS"
+      }
+    }
+
+  railway_queue_json: |
+    {
+      "$schema": "https://railway.com/railway.schema.json",
+      "build": { "builder": "RAILPACK" },
+      "deploy": {
+        "startCommand": "php artisan queue:work --tries=3 --timeout=60",
+        "restartPolicyType": "ALWAYS"
+      }
+    }
+
+# ============================================================
+# ENVIRONMENT VARIABLES
+# ============================================================
+env_vars:
+  local:
+    DB_CONNECTION: sqlite
+    APP_URL: "http://localhost:8000"
+    BROADCAST_CONNECTION: reverb
+    QUEUE_CONNECTION: database
+    REVERB_HOST: localhost
+    REVERB_PORT: 8080
+    REVERB_SCHEME: http
+    VITE_REVERB_HOST: localhost
+    VITE_REVERB_PORT: 8080
+    VITE_REVERB_SCHEME: http
+
+  production:
+    APP_NAME: MafiaTown
+    APP_ENV: production
+    APP_DEBUG: false
+    APP_URL: "https://your-app.up.railway.app"
+    DB_CONNECTION: pgsql
+    DATABASE_URL: "${DATABASE_URL}"
+    BROADCAST_CONNECTION: reverb
+    QUEUE_CONNECTION: database
+    SESSION_DRIVER: database
+    CACHE_STORE: database
+    LOG_CHANNEL: stderr
+    REVERB_APP_ID: mafiatown
+    REVERB_APP_KEY: "your-key"
+    REVERB_APP_SECRET: "your-secret"
+    REVERB_SERVER_HOST: "0.0.0.0"
+    REVERB_SERVER_PORT: 8080
+    REVERB_HOST: "your-reverb.up.railway.app"
+    REVERB_PORT: 443
+    REVERB_SCHEME: https
+    VITE_REVERB_APP_KEY: "your-key"
+    VITE_REVERB_HOST: "your-reverb.up.railway.app"
+    VITE_REVERB_PORT: 443
+    VITE_REVERB_SCHEME: https
+
+# ============================================================
+# RAILWAY SETUP STEPS
+# ============================================================
+railway_setup_steps:
+  - "1. Push code to GitHub (with all 3 railway.*.json files)"
+  - "2. Railway → New Project → Empty Project"
+  - "3. Add PostgreSQL: Create → Database → PostgreSQL → DATABASE_URL auto-injected"
+  - "4. Add App service: Create → Empty Service → connect GitHub repo → name 'app' → paste env vars → Builder: Railpack → Config file: railway.app.json → Generate domain → set as APP_URL"
+  - "5. Add Reverb service: Duplicate app service → name 'reverb' → Config file: railway.reverb.json → Generate domain → set as REVERB_HOST (no https://) → Internal port: 8080 → REVERB_PORT env: 443 → VITE_REVERB_PORT env: 443"
+  - "6. Add Queue service: Duplicate app service → name 'queue' → Config file: railway.queue.json → No public domain"
+  - "7. Redeploy all 3 services after env vars confirmed"
+  - "8. Verify: App loads on https:// | Reverb logs 'started' | Queue logs 'processing' | Browser devtools: WebSocket is wss:// | No mixed content warnings"
+
+# ============================================================
+# ELOQUENT MODELS — FULL SPEC
+# ============================================================
+eloquent_models:
+  Room:
+    fillable: [code, host_player_id, status, narration_mode, night_mode, settings]
+    casts:
+      settings: array
+    route_key: code
+    relationships:
+      - "players → hasMany Player"
+      - "host → belongsTo Player (foreign_key: host_player_id)"
+      - "gameState → hasOne GameState"
+
+  Player:
+    fillable: [room_id, nickname, session_token, role_id, is_alive, is_host, is_narrator, voting_banned, is_silenced, is_slave, master_id, seat_position]
+    casts:
+      is_alive: boolean
+      is_host: boolean
+      is_narrator: boolean
+      voting_banned: boolean
+      is_silenced: boolean
+      is_slave: boolean
+    relationships:
+      - "room → belongsTo Room"
+      - "role → belongsTo Role"
+      - "nightActions → hasMany NightAction"
+      - "votes → hasMany Vote (foreign_key: voter_id)"
+      - "coupleBond → hasOne CoupleBond (foreign_key: player_id)"
+      - "master → belongsTo Player (foreign_key: master_id)"
+      - "slaves → hasMany Player (foreign_key: master_id)"
+
+  Role:
+    fillable: [key, faction, night_order, abilities, win_condition]
+    casts:
+      night_order: integer
+      abilities: array
+    relationships:
+      - "players → hasMany Player"
+
+  GameState:
+    fillable: [room_id, phase, round, data]
+    casts:
+      round: integer
+      data: array
+    relationships:
+      - "room → belongsTo Room"
+      - "nightActions → hasMany NightAction"
+      - "votes → hasMany Vote"
+      - "coupleBonds → hasMany CoupleBond"
+
+  NightAction:
+    fillable: [game_state_id, player_id, action_type, target_id, metadata, resolved_at]
+    casts:
+      metadata: array
+      resolved_at: datetime
+    relationships:
+      - "gameState → belongsTo GameState"
+      - "player → belongsTo Player"
+      - "target → belongsTo Player (foreign_key: target_id)"
+
+  Vote:
+    fillable: [game_state_id, voter_id, target_id, round_type]
+    relationships:
+      - "gameState → belongsTo GameState"
+      - "voter → belongsTo Player (foreign_key: voter_id)"
+      - "target → belongsTo Player (foreign_key: target_id)"
+
+  CoupleBond:
+    fillable: [game_state_id, player_id, partner_id]
+    relationships:
+      - "gameState → belongsTo GameState"
+      - "player → belongsTo Player (foreign_key: player_id)"
+      - "partner → belongsTo Player (foreign_key: partner_id)"
+
+# ============================================================
+# ACTION INTERFACE
+# ============================================================
+action_interface:
+  interface: |
+    interface ActionInterface {
+        public function getActingRole(): string;
+        public function getTarget(): ?Player;
+        public function isValid(GameState $state): bool;
+        public function resolve(GameState $state): void;
+        public function getPriority(): int;
+    }
+  base_action: |
+    BaseAction: receives NightAction model via constructor.
+    Base isValid() checks: phase=night, player alive, target alive.
+    All actions store results in game_states.data JSON.
+    NEVER apply effects directly to models during resolution pass.
+  note: "14 action classes each implement ActionInterface via BaseAction"
+
+# ============================================================
+# CONTROLLERS — THIN SPEC
+# ============================================================
+controllers:
+  rule: "Controllers receive request, call Service, return response — NEVER game logic"
+  LobbyController:
+    create: "validates → LobbyService::createRoom() → redirect /room/{code}/narrator"
+    join: "validates → LobbyService::joinRoom() → redirect /room/{code}/player"
+  VoteController:
+    submit: "resolves player from request → VotingService::submitVote() → json response"
+  DefenseController:
+    open: "resolves narrator from request → VotingService::openDefense() → json response"
+    close: "resolves narrator from request → VotingService::closeDefense() → json response"
+
+# ============================================================
+# LIVEWIRE COMPONENTS — FULL SPEC
+# ============================================================
+livewire_components:
+  CreateRoom:
+    props: ["$nickname"]
+    methods:
+      submit: "validates $nickname → LobbyService::createRoom() → JS redirect /room/{code}/narrator"
+
+  JoinRoom:
+    props: ["$code", "$nickname"]
+    methods:
+      submit: "validates $code + $nickname → LobbyService::joinRoom() → JS redirect /room/{code}/player"
+    note: "Pre-fills $code if provided in URL"
+
+  NarratorLobby:
+    polling: "3s — updates player list"
+    features:
+      - "QR code display via QrHelper::generate(join URL)"
+      - "Live player list with joined time + drag handle (seat order) + Kick button"
+      - "Seat order drag-and-drop → circular preview updates live"
+      - "Role composition panel — per faction (+/- counters, validation inline)"
+      - "Night order drag-and-drop — default order pre-loaded, Reset button"
+      - "Difficulty settings panel (night mode, silencer ban, bear tamer, kira)"
+      - "Information disclosure toggles (per faction or per role)"
+      - "Preset save/load (stored locally, always editable)"
+      - "Auto-suggest composition per player count"
+      - "Start Game locked until all validations pass"
+    listens:
+      - "PlayerJoined → refresh player list"
+    on_start: "calls RoleAssignmentService → redirects narrator to /game/{room}/narrator"
+
+  NarratorDashboard:
+    listens: "all 21 events"
+    layout:
+      phase_bar:
+        - "Current phase label + round number"
+        - "Advance Phase button — narrator-triggered always"
+        - "Smart prompts (dismissible, appear on conditions):"
+        - "  'All night actions submitted — ready to resolve'"
+        - "  'All votes in — ready to close voting'"
+        - "  'Stuttering Judge requested second vote'"
+        - "  'Knight curse — [Nickname] must die first'"
+        - "  'Devoted Servant must decide — waiting'"
+        - "  'Bear Tamer check: Growl 🐻 or Silent 🤫'"
+        - "  'Kira eliminated — unknown cause to announce'"
+        - "  'Elder voted out — village abilities disabled'"
+      player_grid:
+        per_card:
+          - "nickname"
+          - "role_name + faction_color_border (see faction_colors below)"
+          - "status: Alive (green dot) / Dead (greyed) / Disconnected (orange dot)"
+          - "mode_2_badge: Submitted ✓ / Pending ⏳"
+          - "badges: Silenced 🤫 / Slave 👑 / Enchanted 🎵 / Infected ☠️ / No Vote 🚫 / Idiot 🤡 / Kira guesses [X]"
+          - "Kick button — removes player, slot reopens"
+          - "Send Message button — private on player.{id}"
+        contextual_buttons:
+          - "Little Girl Caught — visible during wolf phase only"
+          - "Trigger Second Vote — visible after Judge signals"
+          - "Force Resolve — visible in Mode 2 night only"
+      live_areas:
+        event_log:
+          - "Timestamped chronological — newest at top"
+          - "Phase changes, deaths, eliminations, wins, disconnections, kicks, silences"
+          - "Color coded by event type"
+        action_feed:
+          - "Narrator only — [Role/Nickname] → [Action] → [Target]"
+          - "Decoy submissions marked [DECOY]"
+          - "Pending: muted | Resolved: full color"
+          - "Newest at top"
+        relations:
+          - "Lovers 💕 → A + B (factions shown)"
+          - "Wolf Pack 🐺 → A, B, C (Wolf Hound added after choice, converts added immediately)"
+          - "Enchanted 🎵 → A, B, C..."
+          - "Slaves 👑 → Master: X → Slaves: A, B, C"
+          - "Infected ☠️ → Nickname — dies next night"
+          - "Sisters 👯 → A + B"
+          - "Brothers 👨‍👨‍👦 → A + B + C"
+          - "Seat Order (always visible below): A — B — C — D — A circular"
+          - "Bear Tamer highlighted, neighbors marked"
+          - "Dead players greyed but kept in position"
+          - "Fox sniff adjacency shown when Fox acts"
+      night_controls:
+        mode_1_narrator_driven:
+          - "Wake order queue showing configured night order"
+          - "Current role card highlighted: 'Wake [Role]'"
+          - "Mark Done advances to next"
+          - "Auto-skips applied (absent roles, White Werewolf odd rounds, etc.)"
+        mode_2_simultaneous:
+          - "Full submission grid: every player + submitted/pending"
+          - "Narrator sees exactly who has not submitted"
+          - "Force Resolve button — narrator override, no auto-timeout"
+        after_resolution:
+          - "Death summary: 'Tonight's deaths: A, B'"
+          - "Narrator confirms privately before public announcement"
+          - "Announce Deaths button → fires NightResolved event"
+      vote_controls:
+        sequence: "[Close Initial Vote] → [Open Defense] → [Close Defense] → [Final Vote auto-opens] → [Close Final Vote] → [Announce Elimination]"
+        phase_1_initial:
+          - "Voting opens for all eligible players"
+          - "Narrator sees full voter breakdown privately"
+          - "Close Initial Vote — narrator triggered"
+        phase_2_defense:
+          - "Open Defense button → dashboard shows 'Defense in progress'"
+          - "No app interaction during defense — physical/verbal only"
+          - "Close Defense — narrator triggered → final vote opens automatically"
+        phase_3_final:
+          - "All previous votes cleared"
+          - "Everyone votes again from scratch"
+          - "Live tally updates on narrator dashboard"
+          - "Close Final Vote — narrator triggered"
+        phase_4_resolution:
+          - "Final tally locked"
+          - "Tie → Scapegoat prompt / second vote"
+          - "Village Idiot voted out → survive prompt"
+          - "Devoted Servant → pre-submitted decision applies silently"
+          - "Stuttering Judge request → Trigger Second Vote appears"
+          - "Announce Elimination → fires events"
+
+  PlayerLobby:
+    features:
+      - "Room code display"
+      - "Live player list (polls 3s)"
+      - "Waiting screen"
+    listens:
+      - "GameStarted → redirect to /game/{room}/player"
+
+  PlayerGameView:
+    listens: "all room.* + player.* events"
+    screen_states:
+      default_day_waiting:
+        - "Minimal atmospheric screen"
+        - "Room code, round number, phase label"
+        - "Own alive/dead status"
+        - "Hold-to-reveal role card access"
+        - "If silenced: '🤫 You have been silenced today'"
+        - "If enchanted: '🎵 You are enchanted' (maskable)"
+        - "If slave: '👑 Wait for your master to vote'"
+      night_phase:
+        - "Decoy panel appears immediately for everyone"
+        - "Visually identical to real action panel"
+        - "Non-acting players submit decoy for Mode 2 gate"
+        - "Next puzzle refreshes client-side"
+      vote_phase:
+        - "Voting panel activates"
+        - "Slaves: locked until master submits"
+        - "Banned: 'You cannot vote this round'"
+        - "Silenced + ban difficulty: cannot vote"
+        - "Stuttering Judge: hidden Request Second Vote button"
+        - "Devoted Servant: pre-decision prompt at phase start"
+      key_triggers:
+        - "Game start → role card reveal (hold-to-reveal)"
+        - "Night begins → decoy panel for everyone"
+        - "Private result (Seer/Fox/Kira) → persistent maskable display"
+        - "Lover notification → immediate on Cupid submit"
+        - "Slave notification → immediate on Master recruit"
+        - "Enchanted notification → immediate on Pied Piper enchant"
+        - "Defense window → 'Defense in progress — Narrator is speaking'"
+        - "Elimination → result shown publicly"
+        - "Game over → faction win screen"
+
+  NightAction:
+    features:
+      - "Role-specific panel per role (see role_interface_specs)"
+      - "Cupid: 2-step selection"
+      - "Wolf pack: consensus panel with live tally"
+      - "Decoy panel for non-acting roles — visually identical"
+      - "Hold-to-reveal on submitted action"
+      - "Mode 2: decoy submission counts as gate check-in"
+
+  RoleCard:
+    masked_state: "Atmospheric void black face, hold-to-reveal hint, no role info"
+    revealed_state: "Role image as background, dark gradient overlay, name/faction/night_order/abilities bottom-aligned"
+    interaction: "Hold-to-reveal — dramatic reveal animation"
+
+  VotingPanel:
+    features:
+      - "Target list — alive non-narrator players"
+      - "Slave lock: locked until master votes, pre-selected on unlock"
+      - "Live tally visible to narrator only"
+      - "Master vote indicator"
+      - "Defense window state display"
+      - "Hold-to-confirm submission"
+      - "Submitted reveal (hold-to-reveal)"
+      - "Ban message for banned players"
+      - "Stuttering Judge hidden button"
+      - "Devoted Servant pre-decision prompt"
+
+  PlayerList:
+    polling: "3s"
+    per_player:
+      - "Nickname"
+      - "Green dot (alive) / greyed (dead) / orange dot (disconnected)"
+      - "Silenced badge 🤫"
+      - "Slave badge 👑"
+      - "Enchanted badge 🎵"
+
+# ============================================================
+# FACTION COLORS — NARRATOR DASHBOARD PLAYER CARDS
+# ============================================================
+faction_colors:
+  note: "Used as border color on narrator dashboard player cards — updated for MafiaTown palette"
+  village: "#2D5A3D"      # accent-village
+  werewolf: "#4A2010"     # accent-werewolf
+  neutral: "#3A3A5A"      # accent-neutral
+  lovers: "#6B3A5A"       # accent-lovers
+  note_2: "Wolf Hound before choice: show neutral color. After choice: show faction color."
+
+# ============================================================
+# ROLE INTERFACE SPECS — ALL 27 ROLES
+# ============================================================
+role_interface_specs:
+  note: "Complete UI flow and server-side rules per role. Agent must implement exactly as specified."
+
+  cupid:
+    faction: village
+    night: "1 only"
+    order: 0
+    panel:
+      - "Step 1: pick first lover (full alive player list)"
+      - "Step 2: pick second lover (first pick locked/greyed)"
+      - "Hold-to-confirm → panel locks 'Done'"
+    on_submit:
+      - "Lover A on player.{id}: 'You are in love with [B] — faction: [B faction]'"
+      - "Lover B on player.{id}: 'You are in love with [A] — faction: [A faction]'"
+      - "Neither knows who linked them"
+      - "Narrator Event Feed: 'Cupid linked A + B'"
+      - "Narrator Action Feed: '[Cupid nickname] linked A + B'"
+      - "Narrator Relations: 'Lovers: A + B'"
+    night_2_plus: "Cupid sees villager decoy panel forever"
+    validation: "Exactly 1 Cupid per game — lobby validation"
+
+  seer:
+    faction: village
+    night: every
+    order: 10
+    panel:
+      - "Choose a player to inspect"
+      - "Previously inspected players greyed out (no repeat)"
+      - "Tap → hold-to-confirm"
+    on_result:
+      - "player.{id}: '[Nickname] is a Werewolf' or '[Nickname] is not a Werewolf'"
+      - "Persistent on screen, maskable (hold-to-reveal)"
+      - "History accumulates night by night — visible only to Seer"
+    server_rule: "Cannot inspect same player twice — enforced server-side and greyed in UI"
+
+  witch:
+    faction: village
+    night: every
+    order: 11
+    panel:
+      - "Shows wolf kill target: '[Nickname] will die tonight' or 'No kill tonight'"
+      - "Save Potion button: greyed after use, shows 'Potion used' permanently, hold-to-confirm"
+      - "Poison Potion button: opens alive player list, hold-to-confirm, greyed after use"
+    when_both_spent: "Witch sees villager decoy panel forever — no trace of role visible"
+    rules:
+      - "Save evaluated before poison in resolution"
+      - "Both potions independent — can use 0, 1, or 2 same night"
+      - "Bodyguard blocks witch poison"
+
+  hunter:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    on_elimination:
+      - "Before death announced publicly"
+      - "Hunter screen activates: 'You have been eliminated. Choose your target.'"
+      - "Full alive player list, tap → hold-to-confirm, no time limit"
+      - "On submit: target eliminated immediately"
+      - "Death chain checks (lover? win condition?)"
+      - "Narrator Event Feed: 'Hunter shot [Nickname]'"
+      - "Public announcement on room.{id}"
+    rule: "Bodyguard does NOT block Hunter shot"
+
+  bodyguard:
+    faction: village
+    night: every
+    order: 8
+    panel:
+      - "Already-protected players greyed out permanently (once per player ever)"
+      - "Tap → hold-to-confirm"
+    when_all_protected: "Villager decoy panel from that point"
+    blocks: ["werewolf faction kill", "witch poison"]
+    does_not_block: ["White Werewolf solo kill", "Big Bad Wolf extra kill", "Hunter shot", "Kira kill"]
+    rule: "Silent — no notification to protected player"
+
+  little_girl:
+    faction: village
+    night: passive
+    normal_nights: "villager decoy panel"
+    spying: "physical only — peeks eyes open in real life, no app action"
+    if_caught:
+      - "Narrator dashboard 'Little Girl Caught' button"
+      - "Immediate elimination — NOT wolf kill"
+      - "Bodyguard does NOT block"
+      - "Public announcement on room.{id}"
+
+  elder:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    first_wolf_attack:
+      - "Elder survives silently (server-side)"
+      - "player.{id}: 'You survived the wolf attack tonight'"
+      - "Narrator Event Feed: 'Elder survived first wolf attack'"
+      - "No public announcement"
+    second_wolf_attack: "Elder dies normally"
+    if_eliminated_by_vote:
+      - "elder_abilities_disabled = true"
+      - "All village role panels switch to villager decoy from next night"
+      - "Narrator prompt: 'Elder voted out — all village abilities disabled'"
+      - "No public announcement"
+
+  scapegoat:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    on_tied_vote:
+      - "Before elimination announced"
+      - "Screen activates: 'You are the scapegoat. Choose who may vote next round.'"
+      - "Assign each alive player to Can Vote or Cannot Vote"
+      - "Hold-to-confirm → submitted"
+      - "Elimination announced after decree submitted"
+      - "Vote bans applied next round"
+      - "Banned players notified privately: 'You cannot vote this round'"
+      - "Narrator Action Feed: 'Scapegoat banned [X, Y] from voting'"
+
+  village_idiot:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    on_vote_elimination:
+      - "Survives — no PlayerEliminated event"
+      - "VillageIdiotRevealed event fires"
+      - "voting_banned = true permanently"
+      - "Public: '[Nickname] is innocent — stays alive, loses voting rights'"
+      - "player.{id}: 'Your innocence revealed. You may no longer vote.'"
+      - "Voting panel replaced with ban message"
+      - "Narrator player card: 'Idiot — No Vote' badge"
+
+  two_sisters:
+    faction: village
+    night: none
+    normal_nights: "always villager decoy"
+    on_game_start:
+      - "Each sister: 'Your sister is [Nickname]'"
+      - "No faction revealed"
+      - "Narrator Relations: 'Sisters: A + B'"
+    constraint: "Exactly 2 in game — hard lobby validation"
+
+  three_brothers:
+    faction: village
+    night: none
+    normal_nights: "always villager decoy"
+    on_game_start:
+      - "Each brother: 'Your brothers are [A] and [B]'"
+      - "No faction revealed"
+      - "Narrator Relations: 'Brothers: A + B + C'"
+    constraint: "Exactly 3 in game — hard lobby validation"
+
+  stuttering_judge:
+    faction: village
+    night: none
+    normal_nights: "always villager decoy"
+    vote_phase:
+      - "Normal voting panel"
+      - "Plus hidden Request Second Vote button (visible only to him)"
+      - "Tap → hold-to-confirm → button disappears permanently"
+    on_submit:
+      - "Silent signal to narrator only"
+      - "Narrator Dashboard prompt: 'Stuttering Judge requested second vote'"
+      - "Trigger Second Vote button appears on narrator vote controls"
+      - "Narrator announces verbally then taps button to activate"
+      - "stuttering_judge_used = true"
+      - "Narrator Action Feed: 'Stuttering Judge requested second vote'"
+
+  knight_with_rusty_sword:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    on_wolf_kill:
+      - "Knight dies normally, publicly announced"
+      - "infected_werewolf_id set server-side (the wolf who attacked)"
+      - "Infected wolf on player.{id}: 'You were wounded by the Knight. You will die at the start of next night.'"
+    next_night:
+      - "Infected wolf eliminated FIRST — before all other actions"
+      - "Death chain checks run"
+      - "Narrator Event Feed: 'Knight curse claimed [Nickname]'"
+      - "Narrator prompt at night start: 'Knight curse — [Nickname] must die first'"
+      - "Narrator Relations: 'Infected: [Nickname]'"
+
+  devoted_servant:
+    faction: village
+    night: none
+    normal_nights: "villager decoy panel"
+    vote_phase:
+      - "Normal voting panel"
+      - "Pre-decision prompt at vote phase start: 'If someone is eliminated, take their place?'"
+      - "[Yes — Sacrifice] or [No — Pass]"
+      - "Must submit before vote closes"
+      - "Prompt disappears forever after ability used"
+    if_yes_and_eliminated:
+      - "Swap happens silently server-side BEFORE public announcement"
+      - "Devoted Servant takes eliminated player role"
+      - "Eliminated player takes Devoted Servant role"
+      - "devoted_servant_used = true"
+      - "Public announcement reveals only final result — no swap indication"
+      - "Narrator Event Feed: 'Devoted Servant swapped with [Nickname]'"
+      - "Narrator player grid updates with new role assignments"
+    if_no_or_used: "Normal elimination proceeds — no screen reaction"
+
+  bear_tamer:
+    faction: village
+    night: passive
+    order: 14
+    normal_nights: "villager decoy panel"
+    morning_resolution:
+      - "Check Bear Tamer left + right neighbor in seat_order"
+      - "If either is werewolf faction → growl = true"
+    narrator_dashboard:
+      - "Seat order circular display always visible"
+      - "Bear Tamer highlighted, neighbors marked"
+      - "Dawn prompt: 'Bear Tamer check: Growl 🐻 or Silent 🤫'"
+      - "Narrator announces verbally"
+      - "Narrator Action Feed: 'Bear growled' or 'Bear was silent'"
+    difficulty: "[Public growl] or [Narrator only]"
+    rule: "Growl based on seat_order adjacency — not role proximity"
+
+  fox:
+    faction: village
+    night: every (while ability active)
+    order: 13
+    panel:
+      - "Selecting one player auto-selects left + right neighbor (seat_order)"
+      - "Triple selection highlighted"
+      - "Hold-to-confirm"
+    on_result:
+      - "player.{id}: 'A werewolf is among them' or 'No werewolf — your instincts have failed you'"
+    on_wrong_guess:
+      - "fox_ability_active = false"
+      - "Villager decoy from next night"
+      - "No public announcement"
+      - "Narrator Action Feed: 'Fox sniffed [A, B, C] — [result]'"
+    when_ability_lost: "Villager decoy panel forever"
+    rules:
+      - "Wolf Hound (chose wolf) + White Werewolf count as wolves for Fox"
+      - "Ability lost permanently on wrong guess — no recovery"
+
+  the_master:
+    faction: village
+    night: "night 1 (2 slaves) + every subsequent night (+1)"
+    order: "1 (night 1), 15 (night 2+)"
+    night_1_panel:
+      - "Choose first slave → choose second slave"
+      - "Both from alive player list excluding self"
+      - "Hold-to-confirm"
+    night_2_plus_panel:
+      - "Choose a new slave to add to your ranks"
+      - "Already enslaved players greyed out"
+      - "Hold-to-confirm"
+    on_recruitment:
+      - "New slave on player.{id}: 'You are a slave. Master: [Nickname]. Fellow slaves: [A, B...]'"
+      - "Existing slaves on player.{id}: 'New slave joins: [Nickname]'"
+      - "Master confirmation: 'Your slaves: [A, B, C...]'"
+    vote_mechanics:
+      - "Slave voting panel locked: 'Waiting for your master to vote...'"
+      - "Once master votes → slaves receive master choice → panel unlocks pre-selected"
+      - "Slave can only confirm, not change target"
+    on_master_death:
+      - "All slaves on player.{id}: 'Your master has fallen — you are free'"
+      - "Slave voting panels unlock permanently"
+    rules:
+      - "Can enslave any player (village, werewolf, neutral)"
+      - "If Kira enslaved, Kira can still kill Master (free kill)"
+    narrator:
+      - "Relations: 'Master: [Nickname] → Slaves: A, B, C'"
+      - "Action Feed: 'Master recruited [Nickname]'"
+
+  werewolf:
+    faction: werewolf
+    night: every
+    order: 5
+    panel:
+      - "Full alive non-wolf player list"
+      - "Live tally visible to all wolves: 'Votes: [A]×2, [B]×1'"
+      - "Confirm Kill activates only when all living wolves selected same target"
+      - "Any wolf can change vote until confirmed"
+    on_game_start:
+      - "Each wolf on player.{id}: 'Your pack: [Nickname A], [Nickname B]...'"
+    narrator:
+      - "Relations: 'Wolf Pack: A, B, C'"
+      - "Action Feed: 'Wolves target [Nickname]' (private narrator only)"
+
+  big_bad_wolf:
+    faction: werewolf
+    night: every
+    order: 6
+    panel:
+      - "Regular wolf kill panel first (with pack)"
+      - "Extra kill panel after pack confirms: 'You may claim an additional victim tonight'"
+      - "Cannot pick same target as wolf kill"
+      - "Hold-to-confirm"
+    when_ability_lost:
+      - "Extra kill panel never appears again"
+      - "player.{id}: 'A wolf has fallen — your extra kill ability is lost forever.'"
+    narrator: "Action Feed: 'Big Bad Wolf extra kill: [Nickname]' | Event Feed: 'Big Bad Wolf ability lost' when first wolf dies"
+
+  accursed_wolf_father:
+    faction: werewolf
+    night: every
+    order: 4
+    panel:
+      - "Regular wolf kill panel (with pack)"
+      - "Toggle at top: [Use Convert Instead]"
+      - "If toggled: kill panel replaced with convert panel — non-wolf alive list only"
+      - "Toggle back available until confirmed"
+    on_convert:
+      - "wolf_father_used = true"
+      - "Wolf kill cancelled entirely that night"
+      - "Target role changed to werewolf server-side"
+      - "Target on player.{id}: 'You have been converted. You are now a Werewolf. Pack: [A, B...]'"
+      - "Pack on player.{id}: 'A new wolf joins: [Nickname]'"
+      - "Narrator Action Feed: 'Wolf Father converted [Nickname]'"
+      - "Narrator Relations: new wolf added to pack"
+    after_use: "Regular wolf panel forever"
+
+  white_werewolf:
+    faction: "werewolf (solo win)"
+    night: every
+    order: 7
+    odd_nights: "Regular wolf kill panel only"
+    even_nights:
+      - "Regular wolf kill panel first"
+      - "Solo kill panel after pack confirms: 'You may eliminate one of your own tonight'"
+      - "Wolf-only alive list excluding self"
+      - "Hold-to-confirm → silent, pack not notified"
+    on_solo_kill:
+      - "Target eliminated silently"
+      - "No public announcement until dawn"
+      - "Narrator Action Feed: 'White Werewolf solo kill: [Nickname]' (private)"
+    rules:
+      - "Pack does NOT know about solo ability"
+      - "Win check after every solo kill"
+      - "Cadence: Night 1 no, Night 2 yes, Night 3 no, Night 4 yes"
+
+  wolf_hound:
+    faction: "werewolf or village (choice)"
+    night: "1 only"
+    order: 3
+    panel:
+      - "'You stand between two worlds. Choose your fate.'"
+      - "[Join the Village] or [Join the Pack]"
+      - "Hold-to-confirm — irreversible warning shown"
+      - "wolf_hound_choice stored server-side"
+    on_village_choice:
+      - "Treated as villager forever"
+      - "Night 2+: villager decoy"
+      - "player.{id}: 'You chose the village.'"
+      - "Narrator Action Feed: 'Wolf Hound chose: Village'"
+    on_werewolf_choice:
+      - "Added to wolf pack channel immediately"
+      - "Pack notified: 'A new wolf joins: [Nickname]'"
+      - "Wolf Hound notified of pack members"
+      - "Night 2+: regular wolf kill panel"
+      - "player.{id}: 'You chose the pack.'"
+      - "Narrator Action Feed: 'Wolf Hound chose: Werewolf'"
+    rules:
+      - "NOT added to wolf channel until explicit choice"
+      - "Fox + Village win count Wolf Hound as wolf if chose werewolf"
+
+  silencer:
+    faction: werewolf
+    night: every
+    order: 2
+    panel:
+      - "Also participates in regular wolf kill"
+      - "Choose player(s) to silence — full alive non-wolf list"
+      - "If count=2: pick sequentially"
+      - "Hold-to-confirm"
+    at_dawn:
+      - "Narrator announces publicly: '[Nickname] has been silenced today'"
+      - "Fires PlayerSilenced event on room.{id}"
+      - "Silenced player on player.{id}: 'You have been silenced — you may not speak today'"
+      - "Silence badge visible on screen all day phase"
+    clears: "Automatically at night transition — is_silenced=false, silenced_player_ids=[]"
+    rules:
+      - "Count: 1 if ≤10 players, 2 if >10 — set at game start in silencer_ability_count"
+      - "Can silence any player regardless of faction"
+      - "Cannot silence same player twice in a row"
+    difficulty: "Default: silenced can still vote. Optional: Silence includes vote ban."
+
+  angel:
+    faction: neutral
+    night: none
+    normal_nights: "always villager decoy"
+    on_vote_elimination_round_1:
+      - "WinConditionChecker fires → Angel wins alone"
+      - "GameFinished event → angel win screen"
+    if_survives_round_1_vote:
+      - "player.{id}: 'Your divine window has passed. You now fight for the village.'"
+      - "Angel treated as villager from round 2"
+      - "Narrator Action Feed: 'Angel joins village — divine favor expired'"
+    rule: "Wolf kill round 1 does NOT trigger Angel win"
+
+  pied_piper:
+    faction: neutral
+    night: every
+    order: 12
+    panel:
+      - "Choose a player to enchant tonight"
+      - "Already enchanted players greyed out"
+      - "Self excluded"
+      - "Tap → hold-to-confirm"
+    on_enchant:
+      - "Target added to enchanted_player_ids"
+      - "Target on player.{id}: 'You feel an irresistible melody... you are enchanted 🎵'"
+      - "No identity of Pied Piper revealed to target"
+      - "Enchanted badge on target screen — maskable"
+      - "Win check runs immediately after every enchant"
+    narrator:
+      - "Action Feed: 'Pied Piper enchanted [Nickname]'"
+      - "Relations: 'Enchanted: A, B, C...'"
+
+  kira:
+    faction: neutral
+    night: "night 2+ only"
+    order: 16
+    night_1: "Narrator privately notified who Kira is. Narrator Action Feed: 'Kira is [Nickname]'. Kira sees villager decoy."
+    panel_night_2_plus:
+      - "'Do you want to target someone tonight?'"
+      - "[Yes — Make a Guess] or [Skip Tonight]"
+      - "On Yes: Step 1 pick alive target, Step 2 pick role (villager excluded)"
+      - "Hold-to-confirm"
+    guess_economy:
+      - "Starts with 3 guesses (kira_remaining_guesses=3)"
+      - "Correct: kira_correct_count+1, restore to 3 guesses"
+      - "Wrong: kira_remaining_guesses-1"
+      - "0 guesses: Kira eliminated silently"
+    on_correct:
+      - "Target eliminated silently"
+      - "Narrator announces: 'unknown cause of death' (or hidden per difficulty)"
+      - "Kira on player.{id}: 'Correct — [Nickname] was [Role]. Guesses restored to 3.'"
+      - "kira_correct_count+1"
+      - "Narrator Action Feed: 'Kira correctly guessed [Nickname] as [Role]'"
+    on_wrong:
+      - "Target survives — no public announcement"
+      - "Kira on player.{id}: 'Wrong — [X] guesses remaining'"
+      - "Narrator Action Feed: 'Kira wrong guess — [X] guesses remaining'"
+    on_0_guesses:
+      - "Kira eliminated silently"
+      - "Public: 'unknown cause of death'"
+      - "Narrator Action Feed: 'Kira eliminated — guesses exhausted'"
+    on_3_correct:
+      - "kira_correct_count===3 → Kira wins alone"
+      - "GameFinished event"
+    narrator_dashboard:
+      - "Player card shows Kira guess count badge"
+      - "Difficulty: [Unknown death] or [Hidden completely]"
+    rules:
+      - "Cannot guess 'villager' role"
+      - "Can kill Master even if enslaved by Master"
+
+# ============================================================
+# ROLE IMAGE SYSTEM — COMPLETE SPEC
+# ============================================================
+role_image_system:
+  overview:
+    - "Images loaded from fixed public path by role_key"
+    - "Masked state NEVER shows image — atmospheric card face only"
+    - "Revealed state ONLY shows image (after hold-to-reveal)"
+    - "If no image exists → fallback to placeholder.svg"
+
+  file_convention:
+    standard: "public/images/roles/{role_key}.png — 400×560px"
+    retina: "public/images/roles/{role_key}@2x.png — 800×1120px"
+    total_files: "up to 54 files — 27 roles × 2 resolutions"
+    note: "@2x optional — browser uses @1x automatically if missing"
+
+  role_keys_exact:
+    - villager, seer, witch, hunter, bodyguard, little_girl, cupid
+    - elder, scapegoat, village_idiot, two_sisters, three_brothers
+    - stuttering_judge, knight_with_rusty_sword, devoted_servant
+    - bear_tamer, fox, the_master, werewolf, big_bad_wolf
+    - accursed_wolf_father, white_werewolf, wolf_hound, silencer
+    - angel, pied_piper, kira
+
+  fallback_svg:
+    location: "public/images/roles/placeholder.svg"
+    viewbox: "0 0 400 560"
+    style: "accent_moon #A8C5B0 stroke on transparent background"
+    note: "Updated from old accent-warm #C8922A to MafiaTown accent_moon"
+    usage: "Same SVG for ALL roles that have no image yet — scales perfectly"
+
+  blade_helper_logic: |
+    $roleKey = $role->key;
+    $imagePath1x = public_path("images/roles/{$roleKey}.png");
+    $imagePath2x = public_path("images/roles/{$roleKey}@2x.png");
+    $has1x = file_exists($imagePath1x);
+    $has2x = file_exists($imagePath2x);
+    $roleImageSrc = $has1x
+        ? asset("images/roles/{$roleKey}.png")
+        : asset('images/roles/placeholder.svg');
+    $roleImageSrcset = $has1x
+        ? asset("images/roles/{$roleKey}.png") . ' 1x' .
+          ($has2x ? ', ' . asset("images/roles/{$roleKey}@2x.png") . ' 2x' : '')
+        : null;
+
+  blade_img_tag: |
+    <img
+      src="{{ $roleImageSrc }}"
+      @if($roleImageSrcset) srcset="{{ $roleImageSrcset }}" @endif
+      alt="{{ __('roles.' . $role->key . '.name') }}"
+      class="absolute inset-0 w-full h-full object-cover object-top z-0"
+    />
+
+  card_revealed_css: |
+    /* Card: position relative, overflow hidden */
+    /* Image: position absolute, inset 0, object-fit cover, z-index 0 */
+    /* Gradient overlay: position absolute, inset 0, z-index 1 */
+    background: linear-gradient(to top, rgba(0,0,0,0.92) 40%, rgba(0,0,0,0.3) 100%)
+    /* Text content: position relative, z-index 2, bottom-aligned padding */
+
+  dimensions:
+    phone: "400×560px PNG (portrait 5:7 ratio)"
+    tablet_retina: "800×1120px PNG (@2x)"
+    css_display_size: "~280×392px CSS (scales with viewport)"
+    recommended_workflow: "Create at 800×1120 → export 400×560 as 1x → export 800×1120 as @2x"
+
+  scaffold_structure:
+    - "public/images/roles/ directory created at scaffold"
+    - "placeholder.svg created at scaffold with MafiaTown accent_moon stroke"
+    - "All role PNG files added later — no code changes needed"
+
+  adding_images_later:
+    - "Place files at public/images/roles/{role_key}.png (and @2x)"
+    - "No migrations, no DB changes, no seeder updates"
+    - "Blade helper auto-detects both files"
+    - "Deploy: push to GitHub → Railway auto-deploys"
+
+# ============================================================
+# SETUP INSTRUCTIONS — LOCAL DEVELOPMENT
+# ============================================================
+setup_local:
+  steps:
+    1: "composer create-project laravel/laravel mafiatown"
+    2: "cd mafiatown"
+    3: |
+       composer require livewire/livewire laravel/reverb chillerlan/php-qrcode laravel/boost
+       npm install tailwindcss @tailwindcss/vite laravel-echo pusher-js axios
+    4: "Configure .env for local (see env_vars.local section)"
+    5: "php artisan migrate && php artisan db:seed"
+    6: "npm run build"
+    7_terminals: |
+       Terminal 1: php artisan serve --host=0.0.0.0 --port=8000
+       Terminal 2: php artisan reverb:start
+       Terminal 3: php artisan queue:work
+       Terminal 4: npm run dev
+  note: "4 terminals required for full local dev — serve + reverb + queue + vite"
+
+# ============================================================
+# DATABASE SEEDER — ROLES
+# ============================================================
+database_seeder:
+  RoleSeeder:
+    note: "Seeds all 27 roles into roles table at game start — NOT runtime"
+    all_roles:
+      - {key: villager, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: seer, faction: village, night_order: 10, win_condition: "all werewolves eliminated"}
+      - {key: witch, faction: village, night_order: 11, win_condition: "all werewolves eliminated"}
+      - {key: hunter, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: bodyguard, faction: village, night_order: 8, win_condition: "all werewolves eliminated"}
+      - {key: little_girl, faction: village, night_order: 9, win_condition: "all werewolves eliminated"}
+      - {key: cupid, faction: village, night_order: 0, win_condition: "all werewolves eliminated"}
+      - {key: elder, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: scapegoat, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: village_idiot, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: two_sisters, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: three_brothers, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: stuttering_judge, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: knight_with_rusty_sword, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: devoted_servant, faction: village, night_order: null, win_condition: "all werewolves eliminated"}
+      - {key: bear_tamer, faction: village, night_order: 14, win_condition: "all werewolves eliminated"}
+      - {key: fox, faction: village, night_order: 13, win_condition: "all werewolves eliminated"}
+      - {key: the_master, faction: village, night_order: 1, win_condition: "all werewolves eliminated"}
+      - {key: werewolf, faction: werewolf, night_order: 5, win_condition: "parity with village"}
+      - {key: big_bad_wolf, faction: werewolf, night_order: 6, win_condition: "parity with village"}
+      - {key: accursed_wolf_father, faction: werewolf, night_order: 4, win_condition: "parity with village"}
+      - {key: white_werewolf, faction: werewolf, night_order: 7, win_condition: "last standing alone"}
+      - {key: wolf_hound, faction: werewolf, night_order: 3, win_condition: "depends on choice"}
+      - {key: silencer, faction: werewolf, night_order: 2, win_condition: "parity with village"}
+      - {key: angel, faction: neutral, night_order: null, win_condition: "eliminated by vote round 1"}
+      - {key: pied_piper, faction: neutral, night_order: 12, win_condition: "all living enchanted"}
+      - {key: kira, faction: neutral, night_order: 16, win_condition: "3 correct role guesses"}
+
+# ============================================================
+# NARRATOR LOBBY — FULL SPEC (Section 23 Part 1)
+# ============================================================
+narrator_lobby_full:
+  join_method:
+    - "QR code generated via QrHelper::generate(route('room.join', $room->code))"
+    - "Room code displayed alongside QR"
+    - "Both visible simultaneously on narrator lobby screen"
+  player_list:
+    - "Live polling every 3s"
+    - "Nickname + joined time"
+    - "Drag handle for seat order reordering"
+    - "Kick button — removes player, slot reopens"
+  seat_order:
+    - "Drag-and-drop players into circular positions"
+    - "Circular seat preview updates live as players reordered"
+    - "Locked at game start — never changes mid-game"
+  role_composition:
+    - "Per-role +/- counters grouped by faction (Village / Werewolf / Neutral)"
+    - "Inline validation: Two Sisters must be 0 or 2, Three Brothers must be 0 or 3"
+    - "Solo roles max 1 each — inline warning"
+    - "Total must equal player count — inline warning"
+    - "Min 4 players — inline warning"
+  night_order:
+    - "Drag-and-drop reordering"
+    - "Default order pre-loaded from config.yaml night_order"
+    - "Reset button restores default"
+    - "Auto-skip rules applied at runtime — drag order just sets wake sequence"
+  difficulty_settings:
+    night_mode: "narrator_driven (default) or simultaneous"
+    silencer_vote_ban: "off by default — silence includes vote ban"
+    bear_tamer_visibility: "public growl (default) or narrator only"
+    kira_death_mode: "unknown death cause (default) or hidden completely"
+  information_disclosure: "Narrator chooses what role info players see before game starts"
+  presets:
+    - "Save current composition as preset (stored locally)"
+    - "Load preset — always editable after load"
+    - "Auto-suggest per player count (balanced composition)"
+  start_game:
+    locked_until: "all validations pass + min 4 players + role count = player count"
+    on_start: "RoleAssignmentService::assign() → redirects narrator to /game/{room}/narrator"
+
+# ============================================================
+# NARRATOR DASHBOARD — LOBBY PHASE (Section 23 Phase 1)
+# ============================================================
+narrator_dashboard_lobby_phase:
+  visible_during: "waiting phase — before game starts"
+  shows:
+    - "Player list with join status"
+    - "Seat order circular preview"
+    - "Role composition summary"
+    - "QR code for late joiners"
+    - "Start Game button (locked until validations pass)"
+  listens:
+    - "PlayerJoined → refresh list"
+    - "AllPlayersReady → unlock Start Game"
+
+# ============================================================
+# MISSING DETAILS — FINAL PATCH
+# ============================================================
+
+narrator_lobby_details:
+  night_order_panel:
+    - "Only active roles shown — absent roles never appear"
+    - "Each card shows: night_order number + role name"
+    - "Drag to reorder — reset button restores default"
+  role_composition_panel:
+    - "Each role has: name + description tooltip + +/- counter"
+    - "Inline validation errors as you adjust"
+  room_code_display:
+    - "Room code displayed in Cinzel font underneath QR code"
+    - "Both QR and code visible simultaneously"
+
+narrator_dashboard_details:
+  mode_2_simultaneous:
+    - "No auto-timeout ever — narrator decides entirely when to Force Resolve"
+    - "Force Resolve is narrator override — replaces missing submissions with null"
+  faction_border_colors_narrator_cards:
+    village: "#2D5A3D"     # MafiaTown accent-village
+    werewolf: "#4A2010"    # MafiaTown accent-werewolf
+    neutral: "#3A3A5A"     # MafiaTown accent-neutral
+    lovers: "#6B3A5A"      # MafiaTown accent-lovers
+    note: "Old project used #3A6B3A / #8B2020 / #5A5A8A / #8B4A6B — MafiaTown uses new palette above"
+
+player_interface_details:
+  night_phase:
+    - "Mode 1 (narrator-driven): no screen change for acting players — panel already showing, narrator calls verbally"
+    - "Acting night role panel is always visible before narrator wakes them"
+    - "Non-acting players submit decoy to check into Mode 2 gate"
+    - "Next puzzle refreshes client-side from lang arrays — no server call"
+  key_trigger_note:
+    - "Acting night role → panel already showing (Mode 1: no screen change)"
+    - "Game over → faction win screen with full role reveal"
+
+edge_cases_patch:
+  werewolf_kill:
+    - "Narrator-driven consensus — no timer ever"
+    - "[Confirm Kill] button activates ONLY when all living wolves selected same target"
+    - "Any wolf can change vote until Confirm Kill pressed"
+  little_girl_caught:
+    - "Narrator dashboard [Little Girl Caught] button — during wolf phase only"
+    - "Immediate elimination — NOT a wolf kill"
+    - "Bodyguard does NOT block"
+    - "No death chain from this — treated as execution"
+  village_idiot:
+    - "No PlayerEliminated event fired on Village Idiot survival"
+    - "VillageIdiotRevealed event fires instead"
+    - "voting_banned = true permanently — no recovery"
+  elder_abilities:
+    - "elder_abilities_disabled flag checked by ALL village role classes"
+    - "When true: all village panels switch to villager decoy from next night"
+    - "Flag never resets — permanent for the game"
+  werewolf_consensus:
+    - "Wolf panel shows live tally visible to all wolves in pack"
+    - "Confirm Kill only active when 100% consensus — all living wolves on same target"
+    - "Wolf Father toggle: [Use Convert Instead] replaces kill panel entirely that night"
+
+# ============================================================
+# CORRECTIONS & MISSING DETAILS — FINAL PATCH 2
+# ============================================================
+
+corrections:
+  kira_night_order:
+    correct: 15
+    wrong: 16
+    note: "scratch.md Section 6 and Section 7 both say 15 — config had 16, this is wrong"
+    fix: "Update roles.kira.night_order to 15 and database_seeder kira night_order to 15 and night_order.every_night.16 to 15"
+
+  the_master_night_order:
+    correct: 0
+    wrong: 1
+    note: "scratch.md Section 6 says the_master night_order: 0 — config had 1, this is wrong"
+    fix: "Update roles.the_master night_order to 0. Night 1 order: 0=cupid, 0=master (same slot, master listed second)"
+    clarification: "Both Cupid and The Master share order 0 in night 1 only. Master listed after Cupid in the night 1 sequence."
+
+# ============================================================
+# EVENTS — EXACT CHANNEL + DATA PAYLOAD (Section 13)
+# ============================================================
+events_exact:
+  note: "All 21 events implement ShouldBroadcast. Exact channel and data per event below."
+  list:
+    AllPlayersReady:
+      channel: "room.{id}"
+      data: {room_id: integer}
+    DefenseWindowClosed:
+      channel: "room.{id}"
+      data: {room_id: integer}
+    DefenseWindowOpened:
+      channel: "room.{id}"
+      data: {defense_player_ids: "array of player ids"}
+    FinalVoteOpened:
+      channel: "room.{id}"
+      data: {room_id: integer}
+    FoxResultReady:
+      channel: "player.{id}"
+      data: {werewolf_found: boolean}
+    GameFinished:
+      channel: "room.{id}"
+      data: {winning_faction: string, winner_ids: "array of player ids"}
+    GameReset:
+      channel: "room.{id}"
+      data: {room_id: integer}
+    GameStarted:
+      channel: "room.{id}"
+      data: {room_id: integer}
+    LoverDied:
+      channel: "room.{id}"
+      data: {nickname: string, partner_nickname: string}
+    LoversRevealed:
+      channel: "player.{id}"
+      data: {partner_nickname: string, partner_faction: string}
+    NarratorMessageSent:
+      channel: "player.{id}"
+      data: {message: string}
+    NightActionSubmitted:
+      channel: "narrator.{room_id}"
+      data: {action_id: integer, player_id: integer, action_type: string, target_id: "integer|null"}
+    NightResolved:
+      channel: "room.{id}"
+      data: {eliminated: "array of nicknames"}
+    PhaseChanged:
+      channel: "room.{id}"
+      data: {phase: string, round: integer}
+    PlayerEliminated:
+      channel: "room.{id}"
+      data: {nickname: string, role_key: string, role_name: string}
+    PlayerJoined:
+      channel: "room.{id}"
+      data: {player: {id: integer, nickname: string, is_narrator: boolean}, player_count: integer}
+    PlayerLeft:
+      channel: "room.{id}"
+      data: {player_id: integer, player_count: integer}
+    PlayerSilenced:
+      channel: "room.{id}"
+      data: {nicknames: "array of silenced nicknames"}
+    RoleAssigned:
+      channel: "player.{id}"
+      data: {role_key: string, faction: string, night_order: "integer|null", abilities: "array"}
+    SeerResultReady:
+      channel: "player.{id}"
+      data: {target_nickname: string, is_werewolf: boolean}
+    SuspiciousAccessAttempt:
+      channel: "narrator.{room_id}"
+      data: {player: {id: integer, nickname: string}, details: string}
+    VillageIdiotRevealed:
+      channel: "room.{id}"
+      data: {nickname: string}
+    VoteSubmitted:
+      channel: "narrator.{room_id}"
+      data: {voter_id: integer, target_id: integer, round_type: string}
+
+# ============================================================
+# CHANNEL AUTH — EXACT PHP CLOSURES
+# ============================================================
+channel_auth_exact:
+  note: "Exact PHP closures for channels.php — session-token guard"
+  closures: |
+    Broadcast::channel('player.{playerId}', function ($user, $playerId) {
+        return $user && $user->id === (int) $playerId;
+    });
+    Broadcast::channel('narrator.{roomId}', function ($user, $roomId) {
+        return $user && $user->room_id === (int) $roomId && $user->is_narrator;
+    });
+    Broadcast::channel('werewolves.{roomId}', function ($user, $roomId) {
+        return $user && $user->room_id === (int) $roomId
+            && $user->role && $user->role->faction === 'werewolves';
+    });
+    Broadcast::channel('room.{roomId}', function ($user, $roomId) {
+        return $user && $user->room_id === (int) $roomId;
+    });
+
+# ============================================================
+# MIDDLEWARE — EXACT BEHAVIOR
+# ============================================================
+middleware_exact:
+  IdentifyPlayer:
+    behavior: "Reads session_token cookie → finds Player → merges _player onto request"
+    critical: "Does NOT abort if session_token missing or invalid — allows unauthenticated access to public routes"
+    applied_to: "all web routes via appendToGroup"
+    note: "Controllers/Livewire components check for player presence themselves"
+  NgrokHeaders:
+    behavior: "LOCAL DEVELOPMENT ONLY — NEVER applied in production"
+    registration: "bootstrap/app.php — prepended only when app()->environment('local')"
+  bootstrap_app_exact: |
+    $middleware->validateCsrfTokens(except: ['/broadcasting/auth']);
+    $middleware->appendToGroup('web', IdentifyPlayer::class);
+    $middleware->trustProxies(
+        at: '*',
+        headers: Request::HEADER_X_FORWARDED_FOR
+            | Request::HEADER_X_FORWARDED_HOST
+            | Request::HEADER_X_FORWARDED_PORT
+            | Request::HEADER_X_FORWARDED_PROTO
+    );
+    if (app()->environment('local')) {
+        $middleware->prepend(NgrokHeaders::class);
+    }
+
+# ============================================================
+# WIN CONDITIONS — EXACT DEFINITIONS
+# ============================================================
+win_conditions_exact:
+  note: "Exact win condition logic. Village win check includes all wolf-aligned roles."
+  angel: "round===1 && angel_eliminated_by_vote===true"
+  white_werewolf: "exactly 1 alive player = white_werewolf"
+  pied_piper: "all alive players in enchanted_player_ids"
+  kira: "kira_correct_count===3"
+  werewolves: "werewolf_count >= village_aligned_count"
+  village:
+    condition: "no alive wolves"
+    counts_as_wolf: [werewolf, big_bad_wolf, accursed_wolf_father, silencer, "wolf_hound IF wolf_hound_choice === 'werewolf'"]
+    note: "wolf_hound counts as wolf for Village win ONLY if chose werewolf at night 1"
+  lovers: "exactly 2 alive CoupleBond pair from different factions"
+  priority_order: [angel, white_werewolf, pied_piper, kira, werewolves, village, lovers]
+
+# ============================================================
+# PROJECT STRUCTURE — COMPLETE (with corrections)
+# ============================================================
+directory_structure_complete:
+  app:
+    Concerns:
+      - PasswordValidationRules
+      - ProfileValidationRules
+    Events: "21 event classes — all implement ShouldBroadcast"
+    Game:
+      Actions: "14 action classes + ActionInterface + BaseAction"
+      Engine: "GameEngine, PhaseManager, ActionResolver, WinConditionChecker"
+      Factions: "6 faction classes + FactionInterface"
+      Phases: "5 phase classes + PhaseInterface"
+      Roles: "27 role classes + RoleInterface + BaseRole"
+      Services: "LobbyService, ActionService, VotingService, RoleAssignmentService"
+    Helpers: "QrHelper"
+    Http:
+      Controllers: "Controller, LobbyController, VoteController, DefenseController"
+      Middleware: "IdentifyPlayer, NgrokHeaders"
+    Livewire:
+      Lobby: "CreateRoom, JoinRoom"
+      Narrator: "NarratorDashboard, NarratorLobby"
+      Player: "PlayerGameView, PlayerLobby, NightAction, RoleCard, VotingPanel"
+      Shared: "PlayerList"
+    Models: "Room, Player, Role, GameState, NightAction, Vote, CoupleBond"
+    Providers: "AppServiceProvider"
+  resources:
+    views:
+      layouts: "app.blade.php"
+      welcome: "welcome.blade.php"
+      errors: "403.blade.php, 404.blade.php, 500.blade.php"
+      components: "shared Blade components"
+      partials: "reusable Blade partials"
+      livewire:
+        lobby: "create-room.blade.php, join-room.blade.php"
+        narrator: "narrator-dashboard.blade.php, narrator-lobby.blade.php"
+        player: "player-game-view.blade.php, player-lobby.blade.php, night-action.blade.php, role-card.blade.php, voting-panel.blade.php"
+        shared: "player-list.blade.php"
+  root_files:
+    - "AGENTS.md"
+    - "openspec/config.yaml"
+    - "composer.json"
+    - "package.json"
+    - "vite.config.js"
+    - "phpunit.xml"
+    - "pint.json"
+    - "Caddyfile"
+    - "railway.app.json"
+    - "railway.reverb.json"
+    - "railway.queue.json"
+
+# ============================================================
+# PATCH 3 — FINAL CORRECTIONS
+# ============================================================
+
+patch_3:
+  app_service_provider_locale:
+    correct: "['en', 'fr']"
+    note: >
+      AppServiceProvider boot() uses ['en', 'fr'] NOT ['en'] only.
+      FR lang files are structured and ready — the locale array must include 'fr'
+      so switching locale to FR does not throw an error when FR content is added later.
+      Lang file content for FR can be empty/placeholder at first, but the guard must allow it.
+    correct_boot_locale: |
+      $locale = session('locale');
+      if ($locale && in_array($locale, ['en', 'fr'])) {
+          app()->setLocale($locale);
+      }
+
+  role_card_masked_symbol:
+    note: "Masked card face shows a '?' symbol as the only visible element on the card face"
+    masked_state_exact: "Void black atmospheric background, single '?' character centered in Cinzel font, accent_moon color (#A8C5B0), hold-to-reveal hint text below"
+    revealed_state: "Role image as background, dark gradient overlay, name/faction/night_order/abilities bottom-aligned"
+
+# ============================================================
+# PATCH 4 — ACTION CLASS DATA KEY CORRECTIONS
+# ============================================================
+
+action_data_key_corrections:
+  WerewolfKillAction:
+    sets_in_game_states_data: "werewolf_kill_target_id"
+    note: "Stores target player id as werewolf_kill_target_id in game_states.data JSON during resolution pass"
+
+  BodyguardProtectAction:
+    scratch_md_says: "Sets bodyguard_protected_id (singular)"
+    config_had: "bodyguard_protected_ids (plural array)"
+    correct: "bodyguard_protected_id (singular) — tracks the ONE player protected THIS night"
+    also_needs: "bodyguard_last_protected_id — tracks previous night's protected player to prevent repeat"
+    game_state_data_correction:
+      bodyguard_protected_id: "integer|null — current night protection target"
+      bodyguard_last_protected_id: "integer|null — previous night, cannot repeat"
+      bodyguard_protected_ids: "array — ALL players ever protected (for decoy switch when all protected)"
+    note: "Three distinct keys needed: current night, last night, all-time list"
+
+  ActionService_note:
+    submit_validates: "narrator check is NOT in ActionService — it validates player is NOT narrator (players submit actions, narrator does not)"
+    correct_reading: "validates narrator/alive/phase/role means: verifies player is not the narrator, is alive, phase is night, role matches action type"
+
+# ============================================================
+# PATCH 5 — LIVEWIRE MISSING DETAILS
+# ============================================================
+
+livewire_missing_details:
+  NarratorLobby:
+    listens:
+      - "PlayerJoined → refresh player list immediately (no wait for next poll)"
+      - "AllPlayersReady → unlock Start Game button"
+    polling: "3s for player list"
+
+  PlayerLobby:
+    polling: "3s for player list"
+    listens:
+      - "GameStarted → redirect to /game/{room}/player"
+
+  NarratorDashboard:
+    includes_game_over_screen: true
+    note: "NarratorDashboard renders game over screen inline — not a separate route"
+
+  seat_order_dual_storage:
+    game_states_data: "seat_order array — ordered list of player IDs in seat positions"
+    players_table: "players.seat_position integer — each player's individual seat number"
+    set_when: "Locked at game start via RoleAssignmentService"
+    rule: "Both must be kept in sync — seat_order array and players.seat_position integers"
+    never_changes: "After game start — seat order is immutable for the entire game"
